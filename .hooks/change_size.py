@@ -1,15 +1,24 @@
 """Decide whether a branch change is small enough to need no plan."""
 
-import re
+import json
+import os
 import subprocess
 from pathlib import Path, PurePosixPath
 
 from dependency_graph import owner_language
 from gate_config import SOURCE_FILE, Group, changed_files, parse_config
+from plan_tests import (
+    acceptance_rows,
+    plan_text_unchanged,
+    plan_words,
+    repo_paths,
+    words_without_acceptance_refs,
+)
 from plans import (
     SMALL_SIZE,
     _git_output,
     _is_test,
+    _validate_shipping,
     acceptance_tests,
     default_branch_point,
     is_documentation,
@@ -41,13 +50,29 @@ PROTECTED_NAMES = {
     "schema.prisma",
     "appwrite.json",
     "appwrite.config.json",
+    "deno.json",
+    "deno.jsonc",
+    "deno.lock",
+    ".gitlab-ci.yml",
 }
-PROTECTED_DIRECTORIES = {".github", ".hooks", ".agents", ".claude", "migrations"}
+PROTECTED_DIRECTORIES = {
+    ".github",
+    ".gitlab",
+    ".hooks",
+    ".agents",
+    ".claude",
+    "environments",
+    "migrations",
+}
 
 
 def _is_protected(path: PurePosixPath) -> bool:
+    from supabase_setup import is_supabase_config
+
     return (
         path.name in PROTECTED_NAMES
+        or path.name == "environments"
+        or is_supabase_config(path)
         or (path.name.startswith("requirements") and path.suffix == ".txt")
         or path.name.startswith("bun.lock")
         or path.suffix == ".sql"
@@ -82,6 +107,33 @@ def _branch_change(root: Path, point: str) -> tuple[list[str], list[str], list[s
     return status, counts, untracked
 
 
+def _committed_change(
+    root: Path, point: str, revision: str
+) -> tuple[list[str], list[str]]:
+    parts = _git_output(
+        root, "diff", "--raw", "--numstat", "--no-renames", "-z", point, revision, "--"
+    ).split("\0")
+    status: list[str] = []
+    index = 0
+    while index + 1 < len(parts) and parts[index].startswith(":"):
+        status.extend((parts[index].rsplit(" ", 1)[-1], parts[index + 1]))
+        index += 2
+    return status, [entry for entry in parts[index:] if entry]
+
+
+def _resolve_change(
+    root: Path,
+    point: str,
+    revision: str | None,
+    diff: tuple[list[str], list[str]] | None,
+) -> tuple[list[str], list[str], list[str]]:
+    if diff is not None:
+        return diff[0], diff[1], []
+    if revision is not None:
+        return *_committed_change(root, point, revision), []
+    return _branch_change(root, point)
+
+
 def _counted_lines(counts: list[str], names: set[str]) -> tuple[int, list[str]] | str:
     """Changed lines, the test files that lose lines, or the first reason a file needs a plan."""
     total = 0
@@ -98,16 +150,19 @@ def _counted_lines(counts: list[str], names: set[str]) -> tuple[int, list[str]] 
     return total, sorted(losing)
 
 
-def _removed_check(root: Path, point: str, names: list[str]) -> str | None:
+def _removed_check(
+    root: Path, point: str, names: list[str], *, revision: str | None = None
+) -> str | None:
     """The reason a test file loses more than import lines and empty lines, or None."""
     from comments import DIFF, HASH, SLASH, changed_lines, import_or_empty
 
     for name in names:
         if Path(name).suffix not in HASH | SLASH:
             return f"it removes lines from the test file {name}"
+    target = [point, revision] if revision is not None else [point]
     try:
         diff = subprocess.check_output(
-            [*DIFF, point, "--", *(f":(literal){name}" for name in names)],
+            [*DIFF, *target, "--", *(f":(literal){name}" for name in names)],
             cwd=root,
             text=True,
             errors="replace",
@@ -121,14 +176,93 @@ def _removed_check(root: Path, point: str, names: list[str]) -> str | None:
     return None
 
 
-def configured_packages(root: Path) -> dict[str, Group]:
+def configured_packages(root: Path, *, revision: str | None = None) -> dict[str, Group]:
     try:
-        config = parse_config(
-            (root / "hard-eng.gates.json").read_text(), require_impact_review=False
+        text = (
+            (root / "hard-eng.gates.json").read_text()
+            if revision is None
+            else _git_output(
+                root, "cat-file", "blob", f"{revision}:hard-eng.gates.json"
+            )
         )
-    except (OSError, ValueError, TypeError):
+        config = parse_config(text, require_impact_review=False)
+    except (OSError, ValueError, TypeError, subprocess.CalledProcessError):
         return {}
     return {group["path"]: group for group in config["packages"]}
+
+
+def _revision_source_id(root: Path, ref: str) -> str | None:
+    from update import COMMIT_ID
+
+    text = held_text(root, ref, SOURCE_FILE)
+    if text is None:
+        return None
+    try:
+        value = json.loads(text).get("revision")
+    except (ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and COMMIT_ID.fullmatch(value) else None
+
+
+def _revision_update_since(
+    root: Path, point: str, revision: str
+) -> tuple[str, str] | None:
+    from update import REPAIR_SUBJECT
+
+    installed = _revision_source_id(root, revision)
+    previous = _revision_source_id(root, point)
+    if installed is None or previous is None:
+        return None
+    if installed != previous:
+        return installed, previous
+    try:
+        subjects = _git_output(
+            root, "log", "--format=%s", f"{point}..{revision}"
+        ).splitlines()
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    return (installed, previous) if REPAIR_SUBJECT in subjects else None
+
+
+def _revision_update_written(
+    root: Path,
+    point: str,
+    names: set[str],
+    found: tuple[str, str],
+    revision: str,
+) -> set[str]:
+    import tempfile
+
+    from ci_setup import setup_written
+    from update import proven_installed, shared_sources
+
+    with tempfile.TemporaryDirectory(prefix="hard-eng-rev-update-") as temporary:
+        tree = Path(temporary) / "rev"
+        worktree = ["git", "-c", "core.hooksPath=/dev/null", "worktree"]
+        try:
+            subprocess.run(
+                [*worktree, "add", "--quiet", "--detach", str(tree), revision],
+                cwd=root,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
+        except (subprocess.CalledProcessError, OSError):
+            return set()
+        try:
+            installed = proven_installed(tree, point, names, *found)
+            if not installed:
+                return set()
+            sources = shared_sources(*found)
+            return installed | setup_written(tree, point, names - installed, sources)
+        finally:
+            subprocess.run(
+                [*worktree, "remove", "--force", str(tree)],
+                cwd=root,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
 
 
 def update_written(
@@ -136,6 +270,8 @@ def update_written(
     point: str,
     names: set[str],
     found: tuple[str, str] | None = None,
+    *,
+    revision: str | None = None,
 ) -> set[str]:
     """Paths a verified Hard Eng update in this branch wrote, scaffold and setup edits alike."""
     from ci_setup import setup_written
@@ -148,6 +284,11 @@ def update_written(
 
     if not any(maybe_installed(name) for name in names):
         return set()
+    if revision is not None:
+        found = found or _revision_update_since(root, point, revision)
+        if found is None:
+            return set()
+        return _revision_update_written(root, point, names, found, revision)
     if (found := found or update_since(root, point)) is None:
         return set()
     installed = proven_installed(root, point, names, *found)
@@ -170,6 +311,99 @@ def update_only(root: Path, base: str, changed: set[str]) -> bool:
     return not changed - update_written(root, base, changed, found)
 
 
+def update_needs_no_plan(
+    root: Path, base: str | None, changed: set[str], explicit_stage: bool
+) -> bool:
+    """Say so and return True when only files that a verified Hard Eng update wrote changed and no stage was asked for."""
+    if (
+        base is None
+        or explicit_stage
+        or not changed
+        or not update_only(root, base, changed)
+    ):
+        return False
+    print("Plan: only files the verified Hard Eng update wrote; no plan needed.")
+    return True
+
+
+DEPENDENCY_MANIFEST_FILES = frozenset(
+    {
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "bun.lock",
+        "bun.lockb",
+        "pyproject.toml",
+        "uv.lock",
+        "poetry.lock",
+        "Pipfile",
+        "Pipfile.lock",
+        "setup.cfg",
+        "pubspec.yaml",
+        "pubspec.lock",
+        "deno.json",
+        "deno.jsonc",
+        "deno.lock",
+        "Cargo.toml",
+        "Cargo.lock",
+        "go.mod",
+        "go.sum",
+        "Package.swift",
+        "Package.resolved",
+        "Podfile",
+        "Podfile.lock",
+        "Gemfile",
+        "Gemfile.lock",
+        "composer.json",
+        "composer.lock",
+    }
+)
+
+
+def _is_dependency_file(path: PurePosixPath) -> bool:
+    if PROTECTED_DIRECTORIES.intersection(path.parts[:-1]):
+        return False
+    return path.name in DEPENDENCY_MANIFEST_FILES or (
+        path.suffix == ".txt" and path.name.startswith(("requirements", "constraints"))
+    )
+
+
+def _ci_dependency_bot() -> bool:
+    from pr_text import DEPENDENCY_BOTS
+
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get(
+        "GITHUB_EVENT_NAME"
+    ) not in {"pull_request", "pull_request_target"}:
+        return False
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "")
+    if not event_path:
+        return False
+    try:
+        event = json.loads(Path(event_path).read_text())
+    except (OSError, ValueError):
+        return False
+    pull = event.get("pull_request") if isinstance(event, dict) else None
+    user = pull.get("user") if isinstance(pull, dict) else None
+    login = user.get("login") if isinstance(user, dict) else None
+    return isinstance(login, str) and login in DEPENDENCY_BOTS
+
+
+def dependency_bot_needs_no_plan(changed: set[str], explicit_stage: bool) -> bool:
+    """Exempt verified dependency bots in CI when every changed file is a dependency manifest or lockfile."""
+    if (
+        explicit_stage
+        or not changed
+        or not _ci_dependency_bot()
+        or not all(_is_dependency_file(PurePosixPath(name)) for name in changed)
+    ):
+        return False
+    print(
+        "Plan: dependency bot changed only dependency manifests/lockfiles; no plan needed."
+    )
+    return True
+
+
 def _verdict(
     root: Path,
     point: str,
@@ -178,6 +412,8 @@ def _verdict(
     untracked: list[str],
     names: set[str],
     packages: dict[str, Group],
+    *,
+    revision: str | None = None,
 ) -> tuple[bool, str]:
     def documentation(name: str) -> bool:
         return is_documentation(Path(name), owner_language(packages, name))
@@ -211,7 +447,7 @@ def _verdict(
         return False, f"it changes {len(names)} files, more than {MAX_SMALL_FILES}"
     if total > MAX_SMALL_LINES:
         return False, f"it changes {total} lines, more than {MAX_SMALL_LINES}"
-    if losing and (reason := _removed_check(root, point, losing)):
+    if losing and (reason := _removed_check(root, point, losing, revision=revision)):
         return False, reason
     plural = "file" if len(names) == 1 else "files"
     return True, f"{len(names)} {plural}, {total} changed lines"
@@ -236,23 +472,120 @@ def merge_point(root: Path) -> str | None:
     return None
 
 
-def size_verdict(root: Path) -> tuple[bool, str]:
+def _big_subset(
+    root: Path,
+    point: str,
+    status: list[str],
+    counts: list[str],
+    untracked: list[str],
+    subset: set[str],
+    packages: dict[str, Group],
+    revision: str,
+) -> tuple[bool, str] | None:
+    if not subset:
+        return None
+    verdict = _verdict(
+        root, point, status, counts, untracked, subset, packages, revision=revision
+    )
+    return None if verdict[0] else verdict
+
+
+def _big_without_update(
+    root: Path,
+    point: str,
+    status: list[str],
+    counts: list[str],
+    untracked: list[str],
+    names: set[str],
+    packages: dict[str, Group],
+    revision: str,
+) -> tuple[bool, str] | None:
+    from local_edits import (
+        is_ambiguous_setup_yaml,
+        matched_setup_yaml,
+        maybe_setup_written,
+    )
+
+    kinds = dict(zip(status[1::2], status[0::2], strict=False))
+    has_dart = any(g.get("language") == "dart" for g in packages.values()) or any(
+        PurePosixPath(name).name == "pubspec.yaml" for name in names
+    )
+    definite = {
+        name
+        for name in names
+        if not maybe_setup_written(name, kinds.get(name, ""), has_dart=has_dart)
+    }
+    if big := _big_subset(
+        root, point, status, counts, untracked, definite, packages, revision
+    ):
+        return big
+    ambiguous = sorted(
+        name
+        for name in names - definite
+        if is_ambiguous_setup_yaml(name, kinds.get(name, ""), has_dart=has_dart)
+    )
+    extra = set(ambiguous) - matched_setup_yaml(root, point, revision, ambiguous)
+    return (
+        _big_subset(
+            root, point, status, counts, untracked, definite | extra, packages, revision
+        )
+        if extra
+        else None
+    )
+
+
+def size_verdict(
+    root: Path,
+    *,
+    revision: str | None = None,
+    point: str | None = None,
+    packages: dict[str, Group] | None = None,
+    diff: tuple[list[str], list[str]] | None = None,
+) -> tuple[bool, str]:
     """Whether the whole branch change, not just this session's, is small, and the first reason."""
-    point = merge_point(root) or default_branch_point(root)
-    if point is None:
+    base_point = (
+        point
+        or (merge_point(root) if revision is None else None)
+        or default_branch_point(root)
+    )
+    if base_point is None:
         return False, "the branch point with the default branch cannot be found"
     try:
-        status, counts, untracked = _branch_change(root, point)
+        status, counts, untracked = _resolve_change(root, base_point, revision, diff)
     except (subprocess.CalledProcessError, OSError):
         return False, "the change cannot be measured"
     names = {name for name in status[1::2] + untracked if name}
     if not names:
         return True, NO_CHANGE
-    names -= update_written(root, point, names)
+    resolved_packages = (
+        configured_packages(root, revision=revision) if packages is None else packages
+    )
+    if revision is not None and (
+        big := _big_without_update(
+            root,
+            base_point,
+            status,
+            counts,
+            untracked,
+            names,
+            resolved_packages,
+            revision,
+        )
+    ):
+        return big
+    names -= update_written(root, base_point, names, revision=revision)
     if not names:
         return True, "only files the verified Hard Eng update wrote"
-    packages = configured_packages(root)
-    return _verdict(root, point, status, counts, untracked, names, packages)
+    return _verdict(
+        root,
+        base_point,
+        status,
+        counts,
+        untracked,
+        names,
+        resolved_packages,
+        revision=revision,
+    )
 
 
 def judged_point(root: Path) -> str | None:
@@ -346,77 +679,6 @@ def moved_plans(root: Path, base: str | None, changed: set[str]) -> set[str]:
     return moved
 
 
-ACCEPTANCE_HEADING = re.compile(r"(?m)^## Acceptance \+ steps\s*$")
-NEXT_HEADING = re.compile(r"(?m)^## ")
-ACCEPTANCE_ARROW = re.compile(r"(?:→|->)")
-REF_CONNECTORS = re.compile(
-    r"^[\s,.;:()+/&-]*(?:(?:and|or)[\s,.;:()+/&-]*)*$", re.IGNORECASE
-)
-
-
-def plan_words(text: str) -> list[str]:
-    """The words of a plan; every table rule counts as one form."""
-    return [
-        "---" if word.count("-") > 2 and not word.strip("-:") else word
-        for word in text.split()
-    ]
-
-
-def normalize_acceptance_line(line: str) -> str:
-    from plans import CHECKBOX_REST, TEST_REFERENCE
-
-    if not CHECKBOX_REST.match(line) or not TEST_REFERENCE.search(line):
-        return line
-    arrows = list(ACCEPTANCE_ARROW.finditer(line))
-    if arrows:
-        cut = arrows[-1].end()
-        tail = line[cut:]
-        if TEST_REFERENCE.search(tail) and REF_CONNECTORS.fullmatch(
-            TEST_REFERENCE.sub("", tail)
-        ):
-            return line[:cut] + " <TEST_REFS>"
-    return TEST_REFERENCE.sub("<TEST_REF>", line)
-
-
-def words_without_acceptance_refs(text: str) -> list[str] | None:
-    """Words of a Complete plan with acceptance test references normalized so test-ref-only repairs match."""
-    if plan_status(text) != "Complete":
-        return None
-    heading = ACCEPTANCE_HEADING.search(text)
-    if heading is None:
-        return None
-    end_match = NEXT_HEADING.search(text, heading.end())
-    end = end_match.start() if end_match else len(text)
-    body = "\n".join(
-        normalize_acceptance_line(line)
-        for line in text[heading.end() : end].splitlines()
-    )
-    return plan_words(f"{text[: heading.end()]}\n{body}\n{text[end:]}")
-
-
-def _repo_paths(root: Path, text: str) -> set[str]:
-    rel = PurePosixPath(text)
-    paths = {
-        rel.as_posix(),
-        *(parent.as_posix() for parent in rel.parents if parent != PurePosixPath(".")),
-    }
-    try:
-        paths.add((root / text).resolve().relative_to(root.resolve()).as_posix())
-    except ValueError:
-        pass
-    return paths
-
-
-def _acceptance_row_refs(text: str) -> list[list[tuple[str, str]]]:
-    from plans import CHECKBOX_REST, TEST_REFERENCE
-
-    sections = plan_sections(text, allow_placeholders=True)
-    return [
-        [(path, name.split("[", 1)[0]) for path, name in TEST_REFERENCE.findall(line)]
-        for line in CHECKBOX_REST.findall(sections["Acceptance + steps"])
-    ]
-
-
 def held_text(root: Path, reference: str, name: str) -> str | None:
     try:
         return _git_output(root, "show", f"{reference}:{name}")
@@ -424,11 +686,12 @@ def held_text(root: Path, reference: str, name: str) -> str | None:
         return None
 
 
-def fails_todays_rules(path: Path) -> bool:
+def fails_todays_rules(root: Path, path: Path) -> bool:
     if plan_status(path.read_text()) != "Complete":
         return False
     try:
         validate_plan(path)
+        _validate_shipping(root, path, "Complete")
     except ValueError:
         return True
     return False
@@ -442,7 +705,7 @@ def held_words(root: Path, reference: str, name: str) -> list[str] | None:
 def verified_test_ref_repair(
     root: Path, references: set[str], name: str, changed: set[str]
 ) -> bool:
-    """True when an old Complete plan changed only acceptance test refs and every changed/affected test exists."""
+    """True when an old Complete plan changed only the proof targets on its checkboxes, whatever the form of the plan, and every new or affected target exists."""
     from plan_tests import missing_tests
 
     current = (root / name).read_text()
@@ -455,18 +718,12 @@ def verified_test_ref_repair(
         for text in base_texts
     ):
         return False
-    try:
-        acceptance_tests(plan_sections(current, allow_placeholders=True))
-        new_rows = _acceptance_row_refs(current)
-    except ValueError:
-        return False
-    base_rows: list[list[list[tuple[str, str]]]] = []
-    for text in base_texts:
-        assert text is not None
-        try:
-            base_rows.append(_acceptance_row_refs(text))
-        except ValueError:
-            base_rows.append([])
+    new_rows = [references for _, references in acceptance_rows(current)]
+    base_rows = [
+        [references for _, references in acceptance_rows(text)]
+        for text in base_texts
+        if text is not None
+    ]
     checked: list[tuple[str, str]] = []
     for index, row in enumerate(new_rows):
         common = (
@@ -477,7 +734,7 @@ def verified_test_ref_repair(
         checked.extend(
             ref
             for ref in row
-            if ref not in common or (_repo_paths(root, ref[0]) & changed)
+            if ref not in common or (repo_paths(root, ref[0]) & changed)
         )
     if missing := missing_tests(root, checked):
         raise ValueError(
@@ -495,7 +752,7 @@ def reformatted_plans(root: Path, base: str | None, changed: set[str]) -> set[st
         for name in changed
         if is_plan_path(Path(name))
         and (root / name).is_file()
-        and fails_todays_rules(root / name)
+        and fails_todays_rules(root, root / name)
     ]
     if not failing or default_branch_point(root) is None:
         return set()
@@ -512,6 +769,28 @@ def reformatted_plans(root: Path, base: str | None, changed: set[str]) -> set[st
             for reference in references
         )
         or verified_test_ref_repair(root, references, name, changed)
+    }
+
+
+def unedited_plans(root: Path, base: str | None, changed: set[str]) -> set[str]:
+    """Changed plan paths whose words equal those that the base and the branch point hold, or that only repoint test names: a formatter or a rename wrote them, not a person."""
+    names = [
+        name for name in changed if is_plan_path(Path(name)) and (root / name).is_file()
+    ]
+    references = {
+        reference
+        for reference in (base or "HEAD", default_branch_point(root))
+        if reference
+    }
+    return {
+        name
+        for name in names
+        if all(
+            plan_text_unchanged(
+                held_text(root, reference, name), (root / name).read_text()
+            )
+            for reference in references
+        )
     }
 
 
@@ -615,24 +894,24 @@ def commits_problem(count: int) -> str | None:
     )
 
 
-def commit_note(root: Path) -> None:
-    """Warn, never refuse, when the branch nears or passes the HE-PR-COMMITS cap."""
-    point = default_branch_point(root)
+def commit_note(root: Path, base: str | None = None) -> str:
+    """Warn, never refuse, when the branch nears or passes the HE-PR-COMMITS cap; empty when it does not. A clone with no local base refs counts from the base that the caller resolved."""
+    point = default_branch_point(root) or base
     if point is None:
-        return
+        return ""
     try:
         count = int(_git_output(root, "rev-list", "--count", f"{point}..HEAD"))
     except (subprocess.CalledProcessError, OSError, ValueError):
-        return
+        return ""
     if count < WARN_PR_COMMITS:
-        return
+        return ""
     way = (
         "Move the oldest finished commits to a PR of their own and merge it first. "
         + JOIN_COMMITS
         if count > MAX_PR_COMMITS
         else "Ship this work soon, then continue on a new branch."
     )
-    print(
+    return (
         f"Hard Eng warning: this branch has {count} commits; ship refuses a PR "
         f"with more than {MAX_PR_COMMITS} (HE-PR-COMMITS). {way}"
     )

@@ -9,6 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import forge
+import gitlab_ci
 from ci_cache import TOOL_DIRECTORIES, report_cache_problems
 from ci_jobs import migrate_bun_version, migrate_runner_variable, migrate_swift_runner
 from gate_config import GateConfig, Group, json_file
@@ -115,9 +117,12 @@ def bun_specification(root: Path, package: Group, groups: list[Group]) -> str:
     return declared.split("+", 1)[0]
 
 
-def impact_tools(root: Path, groups: list[Group]) -> list[str]:
+def impact_tools(
+    root: Path, groups: list[Group], every: list[Group] | None = None
+) -> list[str]:
     """Read selected SDK requirements before third-party Python packages exist."""
     tools = list(BOOTSTRAP_TOOLS)
+    has_dart_lock = (root / ".hooks/dart_declarations.pubspec.lock").is_file()
     for group in groups:
         directory = root / group["path"]
         language = group.get("language")
@@ -129,8 +134,27 @@ def impact_tools(root: Path, groups: list[Group]) -> list[str]:
             tools.append("flutter@latest" if flutter else "dart@latest")
         if language == "python" and (directory / "poetry.lock").exists():
             tools.append("poetry@latest")
+        if (
+            language == "python"
+            and has_dart_lock
+            and "flutter@latest" not in tools
+            and "dart@latest" not in tools
+            and any(
+                gate.get("role") == "tests" and "pytest" in gate["command"]
+                for gate in group["checks"]
+            )
+        ):
+            from shards import shard_needs_dart
+
+            if any(
+                shard_needs_dart(root, group, gate, every or groups)
+                for gate in group["checks"]
+            ):
+                tools.append("dart@latest")
         if language == "javascript":
             tools.append(bun_specification(root, group, groups))
+        if language == "deno" or "deno" in executables:
+            tools.append("deno@latest")
     if "flutter@latest" in tools:
         tools = [tool for tool in tools if tool != "dart@latest"]
     return list(dict.fromkeys(tools))
@@ -315,9 +339,35 @@ def migrate_docs_path(source: Path, content: str) -> str:
     scan = template[
         template.index("      - name: Run the secret") : template.index(checks)
     ]
-    condition = "        if: steps.impact.outputs.docs_only != 'true'\n"
+    condition = "        if: steps.impact.outputs.proven != 'true' && steps.impact.outputs.docs_only != 'true'\n"
     content = content.replace(setup, impact + setup)
     return content.replace(checks, scan + checks + condition)
+
+
+SETUP_BUN_UNCONDITIONAL = re.compile(
+    r"(?m)^(      - uses: oven-sh/setup-bun@[^\n]*\n)(        with:\n)"
+)
+
+
+def migrate_proven_fast_path(content: str) -> str:
+    """Short-circuit setup-bun and Hard Eng check steps when impact already proved the tree."""
+    jobs = JOB_BOUNDARY.split(content)
+    updated: list[str] = []
+    for job in jobs:
+        if "        id: impact\n" in job:
+            job = SETUP_BUN_UNCONDITIONAL.sub(
+                r"\1        if: steps.impact.outputs.proven != 'true'\n\2", job
+            )
+            for heading, op in (
+                ("      - name: Run the secret scan for docs-only changes\n", "=="),
+                ("      - name: Run required checks\n", "!="),
+            ):
+                job = job.replace(
+                    f"{heading}        if: steps.impact.outputs.docs_only {op} 'true'\n",
+                    f"{heading}        if: steps.impact.outputs.proven != 'true' && steps.impact.outputs.docs_only {op} 'true'\n",
+                )
+        updated.append(job)
+    return "".join(updated)
 
 
 def workflow_tools(root: Path, config: GateConfig) -> list[str]:
@@ -329,7 +379,7 @@ def workflow_tools(root: Path, config: GateConfig) -> list[str]:
     for package in config["packages"]:
         directory = root / package["path"]
         language = package.get("language")
-        if language not in {"python", "javascript", "dart"}:
+        if language not in {"python", "javascript", "dart", "deno"}:
             continue
         try:
             manager = dependency_command(directory, language)[0]
@@ -337,7 +387,7 @@ def workflow_tools(root: Path, config: GateConfig) -> list[str]:
             if language != "javascript":
                 raise
             manager = "bun"
-        if manager in {"dart", "flutter", "bun", "poetry"}:
+        if manager in {"dart", "flutter", "bun", "poetry", "deno"}:
             specification = (
                 bun_specification(root, package, groups)
                 if language == "javascript"
@@ -414,6 +464,14 @@ def migrate_workflow_sdks(root: Path, config: GateConfig, content: str) -> str:
     return content.replace(match.group(0), updated, 1)
 
 
+def _replace_extra_sdk_tools(text: str, extras: list[str]) -> str:
+    replacement = "EXTRA_SDK_TOOLS: " + json.dumps(" ".join(extras))
+    for placeholder in ('EXTRA_SDK_TOOLS: ""', "EXTRA_SDK_TOOLS: dart@latest"):
+        if placeholder in text:
+            return text.replace(placeholder, replacement, 1)
+    return text
+
+
 def migrate_affected_tools(
     root: Path, source: Path, config: GateConfig, content: str
 ) -> str:
@@ -460,12 +518,9 @@ def migrate_affected_tools(
         tool for tool in match["tools"].split() if tool.split("@", 1)[0] not in known
     ]
     extras = list(dict.fromkeys([*extras, *workflow_extra_tools(root, config)]))
-    environment = template[
-        template.index("    env:\n") : template.index("    steps:\n")
-    ]
-    environment = environment.replace(
-        "EXTRA_SDK_TOOLS: dart@latest",
-        "EXTRA_SDK_TOOLS: " + json.dumps(" ".join(extras)),
+    environment = _replace_extra_sdk_tools(
+        template[template.index("    env:\n") : template.index("    steps:\n")],
+        extras,
     )
     content = content.replace("    steps:\n", environment + "    steps:\n", 1)
     run = template[template.index("          read -r -a tools") :]
@@ -641,7 +696,11 @@ def setup_installed(
     """Whether changed setup-owned files are what the release's setup writes from the base."""
     from agent_hooks import HOOK_FILES
 
-    owned = names & {".github/workflows/hard-eng.yml", *HOOK_FILES.values()}
+    owned = names & {
+        ".github/workflows/hard-eng.yml",
+        ".gitlab-ci.yml",
+        *HOOK_FILES.values(),
+    }
     return not owned or setup_written(root, base, owned, sources) == owned
 
 
@@ -750,7 +809,9 @@ def adapt_ci(
         migrated = migrate_swift_runner(
             config, migrate_runner_variable(migrate_launcher(source, migrated))
         )
-        migrated = migrate_tool_environment(migrate_bun_version(migrated))
+        migrated = migrate_tool_environment(
+            migrate_bun_version(migrate_proven_fast_path(migrated))
+        )
         migrated = split_test_shards(config, migrated)
         if "\n  pull-requests:" not in migrated:
             migrated = migrated.replace(
@@ -793,22 +854,14 @@ def adapt_ci(
         checks.append("hard-eng")
     tools = workflow_tools(root, config)
     block, triggers = workflow_triggers(source, policy["base"])
-    changes[name] = (
-        template_text(source)
-        .replace(
-            "      EXTRA_SDK_TOOLS: dart@latest\n",
-            "      EXTRA_SDK_TOOLS: "
-            + json.dumps(" ".join(workflow_extra_tools(root, config)))
-            + "\n",
-            1,
-        )
-        .replace(
-            " || '" + " ".join(BOOTSTRAP_TOOLS) + "'",
-            " || '" + " ".join(tools) + "'",
-            1,
-        )
-        .replace(block, triggers, 1)
+    rendered = _replace_extra_sdk_tools(
+        template_text(source), workflow_extra_tools(root, config)
     )
+    changes[name] = rendered.replace(
+        " || '" + " ".join(BOOTSTRAP_TOOLS) + "'",
+        " || '" + " ".join(tools) + "'",
+        1,
+    ).replace(block, triggers, 1)
     changes[name] = split_test_shards(
         config, workflow_budget(root, migrate_swift_runner(config, changes[name]))
     )
@@ -866,55 +919,17 @@ def add_workflow_checks(config: GateConfig) -> None:
         )
 
 
-def job_repository(root: Path) -> bool:
-    """Whether the check root belongs to the repository that the CI job checked out: the repository of the workspace itself (a package below it included), or a repository inside the workspace whose origin is GITHUB_REPOSITORY (a checkout with `path:`). A repository that a test or the canary creates, and a clone outside the workspace, are other trees."""
-    workspace = os.environ.get("GITHUB_WORKSPACE", "")
-    top = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    if not workspace or not top:
-        return False
-    top_path, base = Path(top).resolve(), Path(workspace).resolve()
-    if top_path == base:
-        return True
-    name = os.environ.get("GITHUB_REPOSITORY", "").lower()
-    origin = (
-        subprocess.run(
-            ["git", "config", "--get", "remote.origin.url"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        .stdout.strip()
-        .lower()
-    )
-    return bool(
-        name
-        and base in top_path.parents
-        and origin.removesuffix(".git").endswith(("/" + name, ":" + name))
-    )
-
-
 def require_ci_base(base: str | None, root: Path) -> None:
-    sha = os.environ.get("GITHUB_SHA", "")
-    if os.environ.get("GITHUB_ACTIONS") == "true" and sha and job_repository(root):
-        head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-        if head != sha:
-            raise ValueError(
-                f"The checkout is at {head or 'no commit'}, not at GITHUB_SHA {sha}, so the check would judge another tree; "
-                "remove `ref:` from the checkout step and any step that moves HEAD before the check"
-            )
+    if forge.is_gitlab_only():
+        return gitlab_ci.require_gitlab_ci_base(base, root)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        gitlab_ci.require_ci_checkout(
+            root,
+            "GITHUB_SHA",
+            "GITHUB_WORKSPACE",
+            "GITHUB_REPOSITORY",
+            "remove `ref:` from the checkout step and any step that moves HEAD before the check",
+        )
     if (
         os.environ.get("GITHUB_ACTIONS") == "true"
         and os.environ.get("GITHUB_EVENT_NAME")
@@ -930,34 +945,14 @@ def require_ci_base(base: str | None, root: Path) -> None:
 
 def push_base(root: Path, base: str | None) -> str | None:
     """A force push names a base outside the new history; compare with HEAD's parent."""
+    if forge.is_gitlab_only():
+        return gitlab_ci.gitlab_push_base(root, base)
     if (
         os.environ.get("GITHUB_ACTIONS") != "true"
         or os.environ.get("GITHUB_EVENT_NAME") != "push"
-        or not base
-        or subprocess.run(
-            ["git", "cat-file", "-e", base + "^{commit}"],
-            cwd=root,
-            capture_output=True,
-            check=False,
-        ).returncode
-        == 0
     ):
         return base
-    parent = subprocess.run(
-        ["git", "rev-parse", "--verify", "-q", "HEAD^"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if parent.returncode:
-        return base
-    print(
-        f"Push base {base[:12]} is not in this history (force push); "
-        "checking changes since HEAD's parent.",
-        file=sys.stderr,
-    )
-    return parent.stdout.strip()
+    return gitlab_ci.resolve_push_base(root, base)
 
 
 PR_TEXT = ".github/workflows/pr-text.yml"
@@ -967,6 +962,9 @@ GATES_FILE = "hard-eng.gates.json"
 def configure_github_ci(
     root: Path, source: Path, config: GateConfig, changes: dict[str, str]
 ) -> None:
+    if forge.detect_forge(root) == "gitlab":
+        gitlab_ci.configure_gitlab_ci(root, config, changes)
+        return
     workflow = ".github/workflows/hard-eng.yml"
     configure_ci(root, source, config, changes)
     if workflow in changes:

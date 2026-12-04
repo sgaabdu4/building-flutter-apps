@@ -9,6 +9,7 @@ from pathlib import Path
 
 from gate_config import SOURCE_FILE, Gate, Group, JsonObject
 from project_files import GIT_LISTING, read_project_file
+from scan_findings import SEMGREP_FELL_BACK, SEMGREP_NO_SUMMARY
 
 WORD_CHARACTER = re.compile(r"\w")
 DIGIT_RUN = re.compile(r"\d+")
@@ -33,6 +34,15 @@ NEVER_FINDINGS = re.compile(
     r"next-frame-call-(?:javascript|dart)(?![\w-])|(?<![\w-])avoid_frame_deferral(?![\w-])"
 )
 MISSING_SUITE = "HE-PERFORMANCE-SUITE"
+SKIPPED_PERFORMANCE = "Performance tests must not be skipped"
+PERFORMANCE_REPORTS = frozenset(
+    {
+        "performance-junit",
+        "performance-dart",
+        "performance-xcode",
+        "performance-budget",
+    }
+)
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 RUNNER_LINES = re.compile(
     r"^(warning: (The `UV_|`VIRTUAL_ENV=)|mise |(Downloading|Downloaded|Installed|Uninstalled"
@@ -96,8 +106,35 @@ def remember(group: Group, gate: Gate, text: str) -> str:
     return text
 
 
-def lacks_suite(gate: Gate, output: str) -> bool:
-    return gate.get("role") == "performance" and MISSING_SUITE in output
+def unrecordable_performance(root: Path, group: Group, gate: Gate, output: str) -> bool:
+    report = gate.get("report", {})
+    report_type = report.get("type")
+    if gate.get("role") != "performance" and report_type not in PERFORMANCE_REPORTS:
+        return False
+    if MISSING_SUITE in output or SKIPPED_PERFORMANCE in output:
+        return True
+    if not isinstance(report_type, str) or not (relative := report.get("path", "")):
+        return False
+    from performance_reports import has_skipped_performance_tests
+
+    return has_skipped_performance_tests(root / group["path"] / relative, report_type)
+
+
+def scan_unjudged(output: str) -> bool:
+    return SEMGREP_FELL_BACK in output or SEMGREP_NO_SUMMARY in output
+
+
+def unjudged(root: Path, group: Group, gate: Gate, output: str) -> bool:
+    """A failure that says the check itself was not made in full; it is never an old finding to keep."""
+    return scan_unjudged(output) or unrecordable_performance(root, group, gate, output)
+
+
+def held(old: dict[str, Counter[str]] | None, key: str, output: str) -> JsonObject:
+    """The recorded lines of a gate whose scan could not be judged in this run; they stay as they are."""
+    if old is None or key not in old or not scan_unjudged(output):
+        return {}
+    kept: JsonObject = dict(sorted(old[key].items()))
+    return {key: kept}
 
 
 def never_recorded(found: Counter[str]) -> int:
@@ -259,7 +296,7 @@ def print_new(
 def judge(root: Path, group: Group, gate: Gate, failed: bool, output: str) -> bool:
     """A gate with debt fails only on findings beyond it, or when listed ones are fixed."""
     debt = load(root).get(f"{group['path']}/{gate['name']}")
-    if debt is None or gate.get("role") in NEVER or lacks_suite(gate, output):
+    if debt is None or gate.get("role") in NEVER or unjudged(root, group, gate, output):
         return failed
     current = fingerprints(root, group, gate, output) if failed else Counter()
     if timers := never_recorded(current):
@@ -328,9 +365,10 @@ def record(
                 not recordable(gate)
                 or not current
                 or UNREADABLE in current
-                or lacks_suite(gate, outputs.get(key, ""))
+                or unjudged(root, group, gate, outputs.get(key, ""))
             ):
                 refused.append(key)
+                gates.update(held(old, key, outputs.get(key, "")))
                 continue
             left_out[key] = never_recorded(found)
             if old is not None:

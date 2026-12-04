@@ -1,13 +1,19 @@
-"""Read the findings of a failed scanner gate from its report, one line each."""
+"""Read the findings of a failed scanner gate from its report, one line each, and judge what a Semgrep log must show."""
 
 import json
 from pathlib import Path
+from typing import TextIO
 
 from dart_test_report import failure_summary
 from fallow_report import located
 
 PRINTED_ELSEWHERE = {"deptry", "lighthouse-ci", "osv", "osv-image", "performance-junit"}
 READ_ERRORS = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError)
+# Semgrep prints this when its own engine rejects a rule file and a weaker check takes over.
+SEMGREP_FELL_BACK = "semgrep-core rule validation failed"
+# Semgrep prints each of these titles on a line of its own, in a box, in every scan that is not quiet; quiet mode hides the line above.
+SEMGREP_TITLES = ("Scan Status", "Scan Summary")
+SEMGREP_NO_SUMMARY = "Semgrep printed no scan summary"
 
 
 def one_line(text: object) -> str:
@@ -138,3 +144,41 @@ def import_linter_findings(path: Path) -> list[str]:
 def dart_performance_findings(path: Path) -> list[str]:
     summary = failure_summary(path)
     return [summary] if summary else []
+
+
+def deno_audit_findings(path: Path) -> list[str]:
+    try:
+        lines = [line.strip() for line in path.read_text().splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return []
+    if any("no known vulnerabilities found" in line.lower() for line in lines):
+        return []
+    return lines[:20]
+
+
+def performance_budget_findings(path: Path) -> list[str]:
+    from performance_reports import performance_budget_findings as read
+
+    return read(path)
+
+
+def performance_xcode_findings(path: Path) -> list[str]:
+    from performance_reports import performance_xcode_findings as read
+
+    return read(path)
+
+
+def validate_semgrep_log(log: TextIO) -> None:
+    log.seek(0)
+    text = log.read()
+    if not any(line.strip(" \t│|") in SEMGREP_TITLES for line in text.splitlines()):
+        raise ValueError(
+            f"{SEMGREP_NO_SUMMARY}: it stopped before the scan, or it ran in quiet "
+            "mode (--quiet or -q), which hides what the security gate must read"
+        )
+    if SEMGREP_FELL_BACK in text:
+        raise ValueError(
+            "Semgrep could not check a rule file with its own engine and used a weaker "
+            "check instead. Run the same scan with --debug to see which rule and why, "
+            "then fix that rule file"
+        )

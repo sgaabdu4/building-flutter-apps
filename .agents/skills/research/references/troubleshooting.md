@@ -1,6 +1,7 @@
 # Failure and remedy research
 
 - Establish expected behavior, observed failure and the exact environment: relevant command/route, input, error, version and configuration. Use available evidence before asking the user to repeat it.
+- Dragging build, test, check or script → apply [HE-SLOWNESS-BUG](../../he/references/requirements.md#he-slowness-bug): capture per-step timings and logs to isolate the slow step before rerunning.
 - Reproduce the reported case at its actual failing boundary: command, request, browser/device or runtime. Minimize the case without removing the conditions that trigger it. If reproduction is unavailable, retain that limitation instead of claiming a confirmed cause.
 - Form plausible competing explanations and choose the smallest observation that distinguishes them. Investigate the failing boundary and adjacent assumptions rather than repeating the same unsuccessful action.
 - Recurrence = comparable symptom, boundary and conditions; a repeated message alone does not prove a shared cause. Compare each attempted change with its result. After repeated failure, require new distinguishing evidence before another similar attempt; otherwise state the missing evidence and next useful check. Reuse the conversation/test evidence, not a separate failure ledger.

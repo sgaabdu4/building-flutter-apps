@@ -11,11 +11,7 @@ import subprocess
 import tokenize
 from pathlib import Path, PurePosixPath
 
-from gate_config import (
-    ALL_ZERO_OBJECT_ID,
-    changed_files,
-    initial_point,
-)
+from gate_config import ALL_ZERO_OBJECT_ID, changed_files, initial_point
 from generated_marks import generated_sources
 from plans import _is_test as is_test_path
 from plans import default_branch_point
@@ -34,14 +30,7 @@ from workflow_blocking import hard_eng_workflow, workflow_hits
 DIRECTIVE_PAIR = re.compile(r"([\w-]+)=(\S*)")
 DISABLED_CALL = re.compile(r"\.disabled\(")
 QUOTE_OR_BACKSLASH = re.compile(r"[\\'\"]")
-UI_SUFFIXES = (
-    ".css",
-    ".scss",
-    ".less",
-    ".html",
-    ".vue",
-    ".svelte",
-    ".astro",
+UI_SUFFIXES = (".css", ".scss", ".less", ".html", ".vue", ".svelte", ".astro") + (
     ".jsx",
     ".tsx",
     ".js",
@@ -62,6 +51,10 @@ UI_MARKS = (
     "Color(.displayP3",
     "colorLiteral",
 )
+UI_TOKEN_MARK = re.compile(
+    r"text-|bg-|border-|ring-|fill-|stroke-|@theme|@font-face|--text-|font-weight|@import"
+)
+UI_TOKEN_SUFFIXES = UI_SUFFIXES[:-2]
 TEST_ATTRIBUTE = re.compile(r"@(?:Test|Suite)\s*\(")
 DIFF_HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,(\d+))?")
 WALL_SUFFIXES = (".tsx", ".jsx", "hard-eng.gates.json")
@@ -71,7 +64,7 @@ HASH = {".py", ".pyi", ".sh", ".bash", ".zsh"}
 DIRECTIVE = re.compile(
     r"^(#!|#\s*-\*-|//\s*ignore(_for_file)?:|///\s*<reference|//go:|//\s*\+build"
     r"|//\s*#(region|endregion))|(eslint|prettier|biome|jscpd|istanbul|c8|coverage)[-:]"
-    r"|@ts-|noqa|type:\s*ignore|pyright:|pylint:|mypy:|pragma|fmt:\s*(off|on|skip)"
+    r"|@ts-|deno-(?:lint|fmt)-ignore|noqa|type:\s*ignore|pyright:|pylint:|mypy:|pragma|fmt:\s*(off|on|skip)"
     r"|isort:|shellcheck|nolint|NOSONAR|nosemgrep|nosec"
 )
 # Delimiters, blank comment lines, JSDoc type tags and rustdoc section headings carry no narration.
@@ -252,10 +245,10 @@ PYTHON_OFF = re.compile(
     r"|^\s*from\s+pytest\s+import\s[^#]*?\b(skip|xfail|importorskip)\b"
 )
 SCRIPT_OFF = re.compile(
-    r"eslint-disable|@ts-(ignore|expect-error|nocheck)|biome-ignore"
+    r"eslint-disable|@ts-(ignore|expect-error|nocheck)|biome-ignore|deno-(?:lint|fmt|coverage)-ignore(?:-(?:file|start|stop))?"
     r"|(?:^\s*(?:\*(?=\s))?\s*|(?://|/\*+(?:\s+\*(?=\s))?)\s*)fallow-override-threshold-next-line\b[\s,]+max(?:Cyclomatic|Cognitive|Crap|UnitSize)\s*="
-    r"|\b(it|test|describe|suite)(?:\.(?:concurrent|sequential|shuffle))*\.(skip|only|fixme|todo|fail|failing|fails|if|runIf)(If)?(?:[.(]|\b)"
-    r"|\b(xit|xtest|xdescribe|fit|fdescribe)\("
+    r"|\b(it|test|describe|suite)(?:\.(?:concurrent|sequential|shuffle))*\.(skip|ignore|only|fixme|todo|fail|failing|fails|if|runIf)(If)?(?:[.(]|\b)"
+    r"|\bDeno\.test\.(?:ignore|only)\b|\b(xit|xtest|xdescribe|fit|fdescribe)\("
 )
 DART_OFF = re.compile(r"//\s*ignore(_for_file)?:|@Skip\(")
 SWIFT_OFF = re.compile(
@@ -357,42 +350,40 @@ def off_hit(pattern: re.Pattern[str], text: str, in_test: bool) -> re.Match[str]
     return None
 
 
-def marks_in_file(root: Path, name: str, added: list[tuple[int, str]]) -> list[str]:
-    """Switch-offs that only the whole file shows: Swift traits and Python test classes."""
-    if name.endswith(".py"):
-        marked = any("__test__" in text for _, text in added)
+def marks_in_file(
+    root: Path, name: str, added: list[tuple[int, str]], verb: str = "adds"
+) -> list[str]:
+    """Switch-offs that only the whole file shows: Swift traits, Python classes, and Deno test skips."""
+    if name.endswith(".py") and (root / name).is_file():
         return (
             disabled_classes(root, name, added)
-            if marked and (root / name).is_file()
+            if any("__test__" in t for _, t in added)
             else []
         )
-    if not name.endswith(".swift") or not (root / name).is_file():
-        return []
-    traits = disabled_traits((root / name).read_text(errors="replace"))
-    return [
-        f"{name}:{number} adds '.disabled('" for number, _ in added if number in traits
-    ]
+    if name.endswith(".swift") and (root / name).is_file():
+        traits = disabled_traits((root / name).read_text(errors="replace"))
+        return [f"{name}:{n} {verb} '.disabled('" for n, _ in added if n in traits]
+    if Path(name).suffix in JAVASCRIPT:
+        from deno_setup import deno_test_switch_offs
+
+        return deno_test_switch_offs(root, name, added, verb)
+    return []
 
 
 def switch_off_pattern(name: str) -> re.Pattern[str] | None:
     suffix = Path(name).suffix
-    if suffix == ".py":
-        return PYTHON_OFF
-    if suffix == ".dart":
-        return DART_OFF
     if suffix in {".swift", ".xcscheme", ".xctestplan"}:
         return SWIFT_OFF
-    if suffix == ".rs":
-        return RUST_OFF
-    return SCRIPT_OFF if suffix in JAVASCRIPT else None
+    return {".py": PYTHON_OFF, ".dart": DART_OFF, ".rs": RUST_OFF}.get(
+        suffix, SCRIPT_OFF if suffix in JAVASCRIPT else None
+    )
 
 
 def pattern_switch_offs(
     root: Path, name: str, lines: list[tuple[int, str]], verb: str
 ) -> list[str]:
     """Suppressions, skips and focus marks in the lines of one source file."""
-    pattern = switch_off_pattern(name)
-    if pattern is None:
+    if (pattern := switch_off_pattern(name)) is None:
         return []
     in_test = is_test_path(PurePosixPath(name))
     tested = in_test and TEST_OFF.get(Path(name).suffix)
@@ -416,7 +407,9 @@ def pattern_switch_offs(
     for number, text in lines:
         if hit := (raw.search(text) if raw else None) or masked(number, text):
             found.append(f"{name}:{number} {verb} {hit[0].strip()!r}")
-    return found + wrapped + marks_in_file(root, name, lines)
+    from deno_test_guards import dedup_switch_offs as dedup
+
+    return found + wrapped + dedup(found, marks_in_file(root, name, lines, verb))
 
 
 def rust_cfg_attr_hits(
@@ -459,8 +452,7 @@ def diff_base(root: Path, base: str) -> tuple[str, bool]:
         capture_output=True,
         check=False,
     )
-    unborn = base == "HEAD" and head.returncode == 1
-    if unborn or ALL_ZERO_OBJECT_ID.fullmatch(base):
+    if (base == "HEAD" and head.returncode == 1) or ALL_ZERO_OBJECT_ID.fullmatch(base):
         return initial_point(root)
     return base, False
 
@@ -486,8 +478,32 @@ DIFF = (
 )
 
 
+QUOTED_DIFF = re.compile(r'^diff --git ("a/(?:\\.|[^"\\])*") ("b/(?:\\.|[^"\\])*")$')
+
+
+def _unquote_path(token: str) -> str:
+    if len(token) > 1 and token[0] == token[-1] == '"':
+        return codecs.escape_decode(token[1:-1].encode())[0].decode(errors="replace")
+    return token
+
+
+def _diff_header_paths(line: str) -> tuple[str, ...]:
+    if line.startswith(("rename from ", "rename to ")):
+        return (_unquote_path(line.split(" ", 2)[2]),)
+    if quoted := QUOTED_DIFF.match(line):
+        return (header_path(quoted[1]), header_path(quoted[2]))
+    if not line.startswith("diff --git a/"):
+        return ()
+    rest = line.removeprefix("diff --git a/")
+    half = (len(rest) - 3) // 2
+    same = len(rest) >= 5 and len(rest) % 2 == 1 and rest[half : half + 3] == " b/"
+    return (rest[:half],) if same and rest[:half] == rest[half + 3 :] else ()
+
+
 def changed_lines(
-    diff: str, joins: dict[str, list[int]] | None = None
+    diff: str,
+    joins: dict[str, list[int]] | None = None,
+    files: set[str] | None = None,
 ) -> tuple[dict[str, list[tuple[int, str]]], dict[str, list[tuple[int, str]]]]:
     """Added and removed (line number, text) pairs per file of a zero-context diff."""
     added: dict[str, list[tuple[int, str]]] = {}
@@ -513,23 +529,30 @@ def changed_lines(
             and line[4:] != "/dev/null"
         ):
             name = header_path(line[4:])
+        if files is not None and not in_hunk:
+            files.update(_diff_header_paths(line))
     return added, removed
 
 
 def diff_lines(
-    root: Path, base: str, joins: dict[str, list[int]] | None = None
+    root: Path,
+    base: str,
+    joins: dict[str, list[int]] | None = None,
+    files: set[str] | None = None,
 ) -> tuple[dict[str, list[tuple[int, str]]], dict[str, list[tuple[int, str]]]]:
     """Added and removed (line number, text) pairs per file; untracked files count as added."""
     diff = subprocess.check_output(
         [*DIFF, base, "--"], cwd=root, text=True, errors="replace"
     )
-    added, removed = changed_lines(diff, joins)
+    added, removed = changed_lines(diff, joins, files)
     untracked = subprocess.check_output(
         [*GIT_LISTING, "ls-files", "--others", "--exclude-standard", "-z"],
         cwd=root,
         text=True,
     )
     for other in filter(None, untracked.split("\0")):
+        if files is not None:
+            files.add(other)
         if (root / other).is_symlink():
             added[other] = [(1, os.readlink(root / other))]
         elif (root / other).is_file():
@@ -555,7 +578,9 @@ def assertion_lines(name: str, lines: list[tuple[int, str]]) -> list[tuple[int, 
 WORD = re.compile(r"[A-Za-z_]\w*")
 LITERAL = re.compile(r"\"(\\.|[^\"\\\n])*\"|'(\\.|[^'\\\n])*'|`(\\.|[^`\\\n])*`")
 TEST_START = re.compile(
-    r"^\s*((async\s+)?def\s|class\s|(it|test|testWidgets|describe|group)(\.\w+)?\()"
+    r"^\s*((async\s+)?def\s|class\s|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s"
+    r"|(Deno\.test|it|test|testWidgets|describe|group)(?:\.\w+)*\("
+    r"|Glados\d*(?:<[^>]*>)?\((?:[^()]|\([^()]*\))*\)\.test\()"
 )
 PYTHON_FUNCTION = re.compile(r"^\s*(?:async\s+)?def\s")
 PYTHON_BLOCK = re.compile(r"^\s*(?:(?:async\s+)?def|class)\s")
@@ -649,8 +674,9 @@ REMOVAL = re.compile(
 
 
 TEST_NAME = re.compile(
-    r"\s*(?:async\s+)?(?:def|class)\s+(\w+)"
-    r"|\s*[\w.]+(?:\.each\b.*?\)\s*)?\(\s*(['\"`])(.*?)\2",
+    r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:def|class|fn)\s+(\w+)"
+    r"|\s*(?:[\w.]+|Glados\d*(?:<[^>]*>)?\((?:[^()]|\([^()]*\))*\)\.test)"
+    r"(?:\.(?:each|prop)\b.*?\)\s*)?\(\s*(['\"`])(.*?)\2",
     re.DOTALL,
 )
 
@@ -769,30 +795,35 @@ def security_switch_offs(
         )
     ]
     for name in names:
-        if hard_eng_workflow(name) and (root / name).is_file():
+        if hard_eng_workflow(name, root) and (root / name).is_file():
             found += workflow_hits(name, (root / name).read_text())
     return found
 
 
-def ui_candidate(text: str) -> bool:
-    return ("transition" in text and "all" in text) or any(
-        mark in text for mark in UI_MARKS
+def ui_candidate(name: str, text: str) -> bool:
+    if PurePosixPath(name).name == "DESIGN.md":
+        return any(m in text for m in ("Weight", "weight", "--text-"))
+    return (
+        ("transition" in text and "all" in text)
+        or any(mark in text for mark in UI_MARKS)
+        or (name.endswith((".tsx", ".jsx")) and "key" in text)
+        or (name.endswith(UI_TOKEN_SUFFIXES) and bool(UI_TOKEN_MARK.search(text)))
     )
 
 
 def ui_source_check(root: Path, added: dict[str, list[tuple[int, str]]]) -> None:
     marked = {
-        name: [(n, t) for n, t in lines if ui_candidate(t)]
+        name: [(n, t) for n, t in lines if ui_candidate(name, t)]
         for name, lines in added.items()
-        if name.endswith(UI_SUFFIXES)
+        if name.endswith(UI_SUFFIXES) or PurePosixPath(name).name == "DESIGN.md"
     }
     if candidates := {name: lines for name, lines in marked.items() if lines}:
         from ui_rules import ui_findings
 
         if found := ui_findings(root, candidates):
             raise ValueError(
-                "HE-UI-SOURCE: Added UI lines must hold no transition on every property "
-                "and no colour literal outside a theme or token file. "
+                "HE-UI-SOURCE: Added UI lines must hold no transition on every property, "
+                "no colour literal outside a theme or token file and no undefined Tailwind theme token. "
                 + "; ".join(found)
             )
 
@@ -877,40 +908,57 @@ def added_switch_offs(
     added: dict[str, list[tuple[int, str]]],
     names: list[str],
     skipped: set[str],
+    removed: dict[str, list[tuple[int, str]]] | None = None,
+    base: str | None = None,
 ) -> list[str]:
-    found = security_switch_offs(root, added)
+    from pbt_guards import pbt_added_hits
+
+    found = security_switch_offs(root, added) + pbt_added_hits(
+        root, added, removed, base, skipped
+    )
     for name in names:
         if name not in skipped:
             found += pattern_switch_offs(root, name, added.get(name, []), "adds")
     return found
 
 
-def whole_refusals(root: Path) -> list[str]:
+def whole_refusals(root: Path, changed: set[str] | None = None) -> list[str]:
     from whole_project import validate_whole_project
 
     try:
-        validate_whole_project(root)
+        validate_whole_project(root, changed=changed)
     except ValueError as error:
         return [str(error)]
     return []
 
 
 def validate_rules(
-    root: Path, base: str | None, screens: bool = True, full: bool = False
-) -> None:
+    root: Path,
+    base: str | None,
+    screens: bool = True,
+    full: bool = False,
+    stage: str | None = None,
+) -> set[str]:
     """The full check leaves changed-line findings to the whole-project pass, which holds them all, so one run lists everything."""
     if not full:
         validate_comments(root, base)
-    validate_suppressions(root, base, screens, full)
+    changed_names = validate_suppressions(root, base, screens, full)
+    in_ci = os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI")
+    if full and screens and stage == "Complete" and not in_ci:
+        from local_ui_proof import validate_local_ui_proof
+
+        validate_local_ui_proof(root, base, changed_names)
+    return changed_names
 
 
 def validate_suppressions(
     root: Path, base: str | None, screens: bool = True, full: bool = False
-) -> None:
+) -> set[str]:
     joins: dict[str, list[int]] = {}
+    files: set[str] = set()
     try:
         point, empty = diff_base(root, base or default_branch_point(root) or "HEAD")
-        added, removed = diff_lines(root, point, joins)
+        added, removed = diff_lines(root, point, joins, files)
     except subprocess.CalledProcessError as error:
         raise ValueError(
             "Cannot verify suppression scope; fetch or supply a valid Git --base"
@@ -918,9 +966,11 @@ def validate_suppressions(
     names = scoped_names(added, removed)
     skipped = generated_sources(root, names)
     lost, gained = assertion_balance(root, added, removed, skipped)
+    found = (
+        [] if full else added_switch_offs(root, added, names, skipped, removed, point)
+    )
     if len(lost) > gained and base and (whole := whole_branch_balance(root, point)):
         point, lost, gained = whole
-    found = [] if full else added_switch_offs(root, added, names, skipped)
     if len(lost) > gained:
         found.append(
             f"tests lose {len(lost) - gained} assertion lines net "
@@ -932,11 +982,17 @@ def validate_suppressions(
             "for it(), test() and testWidgets(). An assertion in a test that stays "
             "must stay or get an equal check"
         )
+    changed = files | added.keys() | removed.keys()
     refusals = [switch_off_refusal(found)] if found else []
-    refusals += whole_refusals(root) if full else []
+    refusals += whole_refusals(root, changed) if full else []
     if refusals:
         raise ValueError("\n".join(refusals))
+    if not full:
+        from env_config import env_config_quick_check
+
+        env_config_quick_check(root, added, changed)
     if not empty:
         ui_source_check(root, added)
         if screens:
             text_walls_check(root, point, joins, added, removed)
+    return changed

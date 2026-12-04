@@ -3,13 +3,16 @@
 import json
 import re
 import subprocess
+import threading
 import urllib.parse
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 from gate_config import Gate, JsonObject
-from tool_setup import RELEASE_AGE_SECONDS
+from project_files import KEPT, keeping, parallel_map
+from tool_setup import RELEASE_AGE_SECONDS, release_cutoff
 
 VERSION_LINE = re.compile(r"\S+(?: v\S+|(?=\n[├└]──))")
 DIGIT_RUN = re.compile(r"\d+")
@@ -26,12 +29,63 @@ Fetch = Callable[[str], object]
 Stale = tuple[str, str, str]
 
 
+_FETCH_LOCK = threading.Lock()
+_IN_FLIGHT: dict[str, threading.Event] = {}
+
+
+def cutoff_moment(now: datetime | None = None) -> datetime:
+    """The release cutoff that tool installs use, floored to the UTC day, so one commit gets one answer per day."""
+    return datetime.strptime(release_cutoff(now), "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=UTC
+    )
+
+
+def _cached_or_claim(key: tuple[str, str], url: str) -> tuple[bool, object]:
+    while True:
+        with _FETCH_LOCK:
+            store = KEPT.get("freshness")
+            if store is not None and key in store:
+                return True, store[key]
+            if store is not None and (pending := _IN_FLIGHT.get(url)) is not None:
+                wait_for = pending
+            else:
+                if store is not None:
+                    _IN_FLIGHT[url] = threading.Event()
+                return False, None
+        wait_for.wait()
+
+
 def fetch_json(url: str) -> object:
     import urllib.request
 
-    request = urllib.request.Request(url, headers={"User-Agent": "hard-eng-freshness"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response)
+    import https_open
+
+    key = ("freshness_fetch", url)
+    hit, entry = _cached_or_claim(key, url)
+    if hit:
+        ok, cached = cast(tuple[bool, object], entry)
+        if ok:
+            return cached
+        raise cast(Exception, cached)
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "hard-eng-freshness"}
+        )
+        with https_open.open_https(request, timeout=60) as response:
+            payload = json.load(response)
+        with _FETCH_LOCK:
+            if (store := KEPT.get("freshness")) is not None:
+                store[key] = (True, payload)
+        return payload
+    except Exception as error:
+        with _FETCH_LOCK:
+            if (store := KEPT.get("freshness")) is not None:
+                store[key] = (False, error)
+        raise
+    finally:
+        with _FETCH_LOCK:
+            if event := _IN_FLIGHT.pop(url, None):
+                event.set()
 
 
 def version_key(version: str, *, strict: bool) -> tuple[tuple[int, ...], int] | None:
@@ -116,11 +170,12 @@ def behind(
     rows: list[tuple[str, str]],
     eligible: Callable[[str], str | None],
 ) -> list[Stale]:
-    found = [(name, current, eligible(name)) for name, current in rows]
+    unique = list(dict.fromkeys(name for name, _ in rows))
+    targets = dict(zip(unique, parallel_map(eligible, unique), strict=True))
     return [
         (name, current, target)
-        for name, current, target in found
-        if target and newer(target, current)
+        for name, current in rows
+        if (target := targets[name]) and newer(target, current)
     ]
 
 
@@ -129,9 +184,10 @@ def bun_rows(text: str) -> list[Stale]:
         raise ValueError("bun outdated printed no report")
     columns: list[str] = []
     rows = []
+    border = frozenset("|-")
     for line in text.splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if not line.startswith("|") or set(line) <= set("|-"):
+        if not line.startswith("|") or set(line) <= border:
             continue
         if cells[0] == "Package":
             columns = cells
@@ -189,15 +245,24 @@ UPGRADES = {
     "bun": "bun update {recursive}--latest --minimum-release-age={age} {names}",
     "dart": f"dart {' '.join(PUB_UPGRADE)} {{names}}",
     "flutter": f"flutter {' '.join(PUB_UPGRADE)} {{names}}",
+    "deno": "deno update {recursive}--latest --min-dep-age=P2D {names}",
 }
 
 
 def stale_dependencies(
-    tool: str, text: str, fetch: Fetch, now: datetime
+    tool: str,
+    text: str,
+    fetch: Fetch,
+    now: datetime,
+    directory: Path | None = None,
 ) -> list[Stale]:
-    cutoff = now - WAIT
+    cutoff = cutoff_moment(now)
     if tool == "bun":
         return bun_rows(text)
+    if tool == "deno":
+        from deno_setup import deno_stale
+
+        return deno_stale(text, fetch, cutoff, directory)
     if tool == "poetry":
         return poetry_rows(text)
     if tool in {"dart", "flutter"}:
@@ -212,6 +277,20 @@ def stale_dependencies(
         [(name, current) for name, current, _ in rows],
         lambda name: pypi_eligible(name, fetch, cutoff, installable[name]),
     )
+
+
+LIVE_CLOCK_TOOLS = {"bun", "poetry"}
+
+
+def age_words(tool: str, now: datetime) -> tuple[str, str]:
+    """How a message names the age that the verdict used: the live two days for Bun and Poetry, the day-floored cutoff for the rest."""
+    if tool in LIVE_CLOCK_TOOLS:
+        return "that is not 2 days old yet", "at least 2 days old"
+    cutoff = (
+        f"{cutoff_moment(now):%Y-%m-%d %H:%M} UTC "
+        "(the two-day cutoff counted from the start of the UTC day)"
+    )
+    return f"released after {cutoff}", f"dated at or before {cutoff}"
 
 
 def bun_waiting(directory: Path, recursive: bool) -> Callable[[str], bool]:
@@ -238,7 +317,7 @@ def pub_waiting(
     tool: str, directory: Path, fetch: Fetch, now: datetime
 ) -> Callable[[str], bool]:
     """A release pub cannot resolve yet, because each pin that blocks it has only younger fixes."""
-    cutoff = now - WAIT
+    cutoff = cutoff_moment(now)
 
     def fixed_only_later(name: str, pinned: str) -> bool:
         fixes = [
@@ -326,30 +405,38 @@ def validate_freshness(
 ) -> None:
     now = now or datetime.now(UTC)
     tool = Path(gate["command"][0]).name
-    try:
-        stale = stale_dependencies(tool, path.read_text(), fetch, now)
-    except OSError as error:
-        raise ValueError(f"Registry unreachable: {error}") from error
-    except (KeyError, TypeError, ValueError, AttributeError) as error:
-        raise ValueError(f"{tool} output is unreadable: {error!r}") from error
-    if tool == "poetry":
-        from poetry_freshness import poetry_targets
+    with keeping("freshness"):
+        try:
+            stale = stale_dependencies(tool, path.read_text(), fetch, now, directory)
+        except OSError as error:
+            raise ValueError(f"Registry unreachable: {error}") from error
+        except (KeyError, TypeError, ValueError, AttributeError) as error:
+            raise ValueError(f"{tool} output is unreadable: {error!r}") from error
+        if tool == "poetry":
+            from poetry_freshness import poetry_targets
 
-        stale = poetry_targets(directory, stale)
-    holds: list[JsonObject] = gate.get("holds", [])
-    stale = [item for item in stale if not held(item, holds, now.date())]
-    if waiting is not None:
-        early = [item for item in stale if waiting(item[0])]
-        for name, _, target in early:
-            print(f"{name} {target} needs a dependency that is not 2 days old yet")
-        stale = [item for item in stale if item not in early]
+            stale = poetry_targets(directory, stale)
+        holds: list[JsonObject] = gate.get("holds", [])
+        stale = [item for item in stale if not held(item, holds, now.date())]
+        if waiting is not None:
+            early = [item for item in stale if waiting(item[0])]
+            for name, _, target in early:
+                print(f"{name} {target} needs a dependency {age_words(tool, now)[0]}")
+            stale = [item for item in stale if item not in early]
     if stale:
-        names = " ".join(dict.fromkeys(name for name, _, _ in stale))
-        recursive = "-r " if "-r" in gate["command"] else ""
-        step = UPGRADES.get(tool, "").format(
-            recursive=recursive, names=names, age=RELEASE_AGE_SECONDS
-        )
-        step = f"Run `{step}` in a separate PR first (baseline repair)."
+        if tool == "deno":
+            from deno_setup import deno_freshness_step
+
+            step = deno_freshness_step(directory, gate["command"], stale)
+        else:
+            names = " ".join(dict.fromkeys(name for name, _, _ in stale))
+            recursive = "-r " if "-r" in gate["command"] else ""
+            step = (
+                UPGRADES.get(tool, "")
+                .format(recursive=recursive, names=names, age=RELEASE_AGE_SECONDS)
+                .rstrip()
+            )
+            step = f"Run `{step}` in a separate PR first (baseline repair)."
         if tool == "uv":
             from uv_freshness import uv_steps
 
@@ -363,4 +450,4 @@ def validate_freshness(
             + "; ".join(f"{n} {c} → {t}" for n, c, t in stale)
             + f". {step}"
         )
-    print("Every direct dependency is on its newest release at least 2 days old")
+    print(f"Every direct dependency is on its newest release {age_words(tool, now)[1]}")

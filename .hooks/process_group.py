@@ -15,6 +15,7 @@ from typing import IO, TYPE_CHECKING, NamedTuple
 from project_files import clean_tree
 
 if TYPE_CHECKING:
+    from gate_config import Group
     from shipping import ShippingPolicy
 
 BROKER = re.compile(
@@ -47,10 +48,11 @@ def run_in_group(
     cwd: os.PathLike[str] | str | None = None,
     env: dict[str, str] | None = None,
     stdin: int | IO[str] | None = None,
+    input: str | None = None,
     stdout: int | IO[str] | None = None,
     stderr: int | IO[str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Like subprocess.run, but a timeout or interrupt kills the whole group first."""
+    """Like subprocess.run, but a timeout or interrupt kills the whole group first. `input` is written to the command on a pipe, in place of `stdin`."""
     process: subprocess.Popen[str] | None = None
     try:
         with STARTING:
@@ -65,7 +67,7 @@ def run_in_group(
                     command,
                     cwd=cwd,
                     env=env,
-                    stdin=stdin,
+                    stdin=subprocess.PIPE if input is not None else stdin,
                     stdout=stdout,
                     stderr=stderr,
                     text=True,
@@ -76,7 +78,7 @@ def run_in_group(
                 MAIN_STARTING.clear()
                 if DEFERRED_STOP.is_set():
                     raise SystemExit(128 + STOP_SIGNAL[0])
-        out, err = process.communicate(timeout=timeout)
+        out, err = process.communicate(input, timeout=timeout)
     except BaseException:
         if process is not None:
             with suppress(ProcessLookupError):
@@ -281,16 +283,31 @@ def clean_start(
 
 
 def record_pass(
-    lock: IO[str], root: Path, start: tuple[str, str, float] | None, failed: bool
+    lock: IO[str],
+    root: Path,
+    start: tuple[str, str, float] | None,
+    failed: bool,
+    groups: "list[Group]",
 ) -> None:
-    """A full check that passed on a clean tree and left it clean is a pass of its commit and base."""
+    """A full check that passed on a clean tree and left it clean is a pass of its commit, base and gates."""
     if start is None or failed or clean_tree(root) != (start[0], True):
         return
     record = Path(lock.name).with_name(PASSED_FILE)
     with suppress(OSError):
         temporary = record.with_name(f"{PASSED_FILE}.tmp")
         temporary.write_text(
-            json.dumps({"head": start[0], "base": start[1], "time": start[2]})
+            json.dumps(
+                {
+                    "head": start[0],
+                    "base": start[1],
+                    "time": start[2],
+                    "gates": [
+                        [group["path"], gate["name"]]
+                        for group in groups
+                        for gate in group["checks"]
+                    ],
+                }
+            )
         )
         temporary.replace(record)
 
@@ -320,13 +337,29 @@ def passed_note(minutes: int, earlier: bool = False) -> str:
     return f"Hard Eng: the full check passed on this exact {where} {minutes} min ago; not repeating it."
 
 
-def passed_minutes(root: Path, revision: str, base: str) -> int | None:
-    """Minutes since a full check passed on this commit and base; any doubt is None."""
+def base_follows(root: Path, older: str, base: str) -> bool:
+    return (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "--end-of-options", older, base],
+            cwd=root,
+            check=False,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
+def passed_minutes(root: Path, revision: str, base: str) -> tuple[int, bool] | None:
+    """Minutes since a full check passed on this commit, and whether its base is an earlier one than this base; any doubt is None."""
     try:
         found = fresh_pass(state_path(root, PASSED_FILE))
+        if found is None or found[0] != revision:
+            return None
+        if found[1] == base:
+            return found[2], False
+        return (found[2], True) if base_follows(root, found[1], base) else None
     except (OSError, subprocess.SubprocessError):
         return None
-    return found[2] if found and found[:2] == (revision, base) else None
 
 
 def lock_and_pass(root: Path) -> tuple[bool, tuple[str, str, int] | None]:
@@ -342,15 +375,8 @@ def covering_minutes(
     if passed is None or passed[0] != tip:
         return None
     earlier = passed[1] != base
-    if earlier:
-        older = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", "--end-of-options", passed[1], base],
-            cwd=root,
-            check=False,
-            capture_output=True,
-        )
-        if older.returncode != 0:
-            return None
+    if earlier and not base_follows(root, passed[1], base):
+        return None
     return (passed[2], earlier) if clean_tree(root) == (tip, True) else None
 
 

@@ -1,5 +1,5 @@
 {
-  "revision": "9274103846cd2bfa5a7baef8024cf03396cc2c3b",
+  "revision": "ce127666510b9f06bbad17ee6a89bca9ec8ed3cb",
   "skills": [
     "building-flutter-apps",
     "client-report",
@@ -11,10 +11,9 @@
     "he-learn",
     "he-plan",
     "he-ship",
-    "marketing-video",
-    "product-walkthrough-video",
     "research",
     "security-review",
+    "visual-artifact",
     "writing-great-skills"
   ]
 }

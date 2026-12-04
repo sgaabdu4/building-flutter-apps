@@ -124,9 +124,13 @@ def form_errors(sections: dict[str, str]) -> list[str]:
                 )
             ]
         return []
-    for name, wanted in LINES.items():
-        if len(found[name]) != 1 or not found[name][0]:
-            return [f"needs one '{name}:' line: {wanted}"]
+    missing_lines = [
+        f"needs one '{name}:' line: {wanted}"
+        for name, wanted in LINES.items()
+        if len(found[name]) != 1 or not found[name][0]
+    ]
+    if missing_lines:
+        return missing_lines
     entries = [entry.strip() for entry in sources[0].split(";") if entry.strip()]
     unread = [entry for entry in entries if not read_state(entry)]
     if unread:
@@ -151,11 +155,11 @@ def form_errors(sections: dict[str, str]) -> list[str]:
         ]
     if not rows:
         return [f"needs {ROWS}"]
-    decisions = "\n" + sections["Decisions + authorization"]
+    decisions = "\n" + sections.get("Decisions + authorization", "")
     block = decisions.partition("\nBlockers:")[2].partition("\nHandoff:")[0]
     label = block.partition("\n")[0].strip()
     blockers = "" if not label or plans.no_blockers(label) else block.lower()
-    acceptance = sections["Acceptance + steps"].splitlines()
+    acceptance = sections.get("Acceptance + steps", "").splitlines()
     return [error for row in rows if (error := row_error(row, acceptance, blockers))]
 
 

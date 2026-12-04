@@ -56,6 +56,10 @@
             "--allowJs",
             "--checkJs",
             "--noCheck",
+            "false",
+            "--allowUnreachableCode",
+            "false",
+            "--allowUnusedLabels",
             "false"
           ]
         },

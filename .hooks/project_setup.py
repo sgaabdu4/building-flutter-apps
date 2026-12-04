@@ -7,7 +7,6 @@ import shlex
 import subprocess
 import tomllib
 from collections.abc import Iterator
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 from command_words import PACKAGE_COMMANDS, flagged_built_in
@@ -32,6 +31,7 @@ from project_files import (
     missing_lock_error,
     read_project_file,
     refuse_ignored_locks,
+    workspace_matches,
 )
 
 JSON_INDENT = re.compile(r"\n([ \t]+)\"")
@@ -268,20 +268,9 @@ def package_script_invocation(
 
 def native_typecheck(scripts: JsonObject, checks: list[Gate]) -> bool:
     """A plain `tsc --noEmit` script repeats the native strict check on the same tsconfig."""
-    selects = {"-p", "--project", "-b", "--build"}
-    plain = str(scripts.get("typecheck", "")).split() == ["tsc", "--noEmit"]
-    return (
-        plain
-        and not {"pretypecheck", "posttypecheck"} & scripts.keys()
-        and any(
-            gate.get("role") == "types"
-            and gate["command"][0] == "tsc"
-            and not any(
-                argument.split("=")[0] in selects for argument in gate["command"]
-            )
-            for gate in checks
-        )
-    )
+    from gate_hygiene import native_typecheck_subsumed
+
+    return native_typecheck_subsumed(scripts, checks)
 
 
 def javascript_manager(directory: Path) -> tuple[str, list[str], str]:
@@ -354,6 +343,10 @@ def adapt_sources(root: Path, package: Group, files: list[Path]) -> None:
 
 
 def dependency_command(directory: Path, language: str) -> tuple[str, list[str], str]:
+    if language == "deno":
+        from deno_setup import deno_dependency
+
+        return deno_dependency(directory)
     if language == "javascript":
         return javascript_manager(directory)
     if language == "python":
@@ -388,14 +381,10 @@ def dependency_command(directory: Path, language: str) -> tuple[str, list[str], 
         **(manifest.get("dependencies") or {}),
         **(manifest.get("dev_dependencies") or {}),
     }
-    manager = (
-        "flutter"
-        if any(
-            isinstance(value, dict) and value.get("sdk") == "flutter"
-            for value in dependencies.values()
-        )
-        else "dart"
+    is_flutter = any(
+        isinstance(v, dict) and v.get("sdk") == "flutter" for v in dependencies.values()
     )
+    manager = "flutter" if is_flutter else "dart"
     install = [manager, "pub", "get", "--enforce-lockfile"]
     return manager, install, INSTALL_LOCKS[manager]
 
@@ -408,7 +397,15 @@ def adapt_packages(root: Path, config: GateConfig) -> None:
     for package in config["packages"]:
         directory = root / package["path"]
         adapt_sources(root, package, owned[directory])
-        locks[package["path"]] = directory / adapt_package(directory, package)
+        lock_name = adapt_package(directory, package)
+        if lock_name == "deno.lock":
+            from deno_setup import deno_adapt_workspace
+
+            locks[package["path"]] = deno_adapt_workspace(
+                root, directory, package, lock_name
+            )
+        else:
+            locks[package["path"]] = directory / lock_name
         adapt_boundaries(package)
         for gate in package["checks"]:
             if gate.get("role") == "security":
@@ -460,25 +457,19 @@ def retire_boundary_gate(root: Path, package: Group, changes: dict[str, str]) ->
 
 
 def adapt_boundaries(package: Group) -> None:
+    command = ["dart-decimate", "check", ".", "--boundary-violations", "--strict"]
     if package.get("language") == "dart" and any(
         dart_scan_includes_boundaries(gate) for gate in package["checks"]
     ):
         generated = [
-            {
-                "name": name,
-                "role": "boundaries",
-                "command": [
-                    "dart-decimate",
-                    "check",
-                    ".",
-                    "--boundary-violations",
-                    "--strict",
-                ],
-            }
+            {"name": name, "role": "boundaries", "command": command}
             for name in ("import-boundaries", "lint:boundaries")
         ]
         package["checks"] = [
-            gate for gate in package["checks"] if gate not in generated
+            gate
+            for gate in package["checks"]
+            if {k: v for k, v in gate.items() if k != "parallel"} not in generated
+            or gate.get("parallel") not in (None, True)
         ]
         return
     if package.get("language") == "dart" and not any(
@@ -488,18 +479,17 @@ def adapt_boundaries(package: Group) -> None:
             {
                 "name": "lint:boundaries",
                 "role": "boundaries",
-                "command": [
-                    "dart-decimate",
-                    "check",
-                    ".",
-                    "--boundary-violations",
-                    "--strict",
-                ],
+                "parallel": True,
+                "command": command,
             }
         )
 
 
 def workspace_members(directory: Path, language: str) -> list[str]:
+    if language == "deno":
+        from deno_setup import deno_workspace_members
+
+        return deno_workspace_members(directory)
     if language == "python":
         project = read_project_file(directory / "pyproject.toml", parse=tomllib.loads)
         workspace = project.get("tool", {}).get("uv", {}).get("workspace", {})
@@ -518,19 +508,8 @@ def workspace_members(directory: Path, language: str) -> list[str]:
         )
     import yaml
 
-    manifest = read_project_file(directory / "pubspec.yaml", parse=yaml.safe_load)
-    return manifest.get("workspace", [])
-
-
-def workspace_matches(relative: str, members: list[str]) -> bool:
-    return any(
-        fnmatchcase(relative, pattern)
-        for pattern in members
-        if not pattern.startswith("!")
-    ) and not any(
-        fnmatchcase(relative, pattern[1:])
-        for pattern in members
-        if pattern.startswith("!")
+    return read_project_file(directory / "pubspec.yaml", parse=yaml.safe_load).get(
+        "workspace", []
     )
 
 
@@ -598,7 +577,7 @@ def recurse_into_workspaces(checks: list[Gate]) -> None:
         command = gate["command"]
         if (
             gate.get("role") == "freshness"
-            and command[0] == "bun"
+            and command[0] in {"bun", "deno"}
             and "-r" not in command
         ):
             command.append("-r")
@@ -911,10 +890,10 @@ def outside_lib_coverage(package: Group) -> None:
 
 
 def python_interpreter(directory: Path, timeout: float) -> str:
-    from tool_setup import managed_command
+    from tool_setup import command_uv_env, managed_command
 
     manager, _, _ = dependency_command(directory, "python")
-    command = (
+    command = managed_command(
         ["uv", "run", "--no-sync", "python", "-c", "import sys; print(sys.executable)"]
         if manager == "uv"
         else ["poetry", "env", "info", "--executable"]
@@ -922,11 +901,11 @@ def python_interpreter(directory: Path, timeout: float) -> str:
     environment = dict(os.environ)
     environment.pop("VIRTUAL_ENV", None)
     return subprocess.check_output(
-        managed_command(command),
+        command,
         cwd=directory,
         text=True,
         timeout=timeout,
-        env=environment,
+        env=command_uv_env(command, environment),
     ).strip()
 
 
@@ -969,6 +948,7 @@ def adapt_javascript(directory: Path, package: Group, manager: str) -> None:
             {
                 "name": "react-doctor",
                 "role": "react",
+                "parallel": True,
                 "command": [
                     "react-doctor",
                     "--scope",

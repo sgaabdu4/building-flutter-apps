@@ -1,0 +1,6 @@
+interface:
+  display_name: "Visual Artifact"
+  short_description: "Build standalone HTML explainers, custom diagrams, or printable PDFs"
+  default_prompt: "Use $visual-artifact to build a clear, verified HTML explainer, visual diagram, or printable PDF."
+policy:
+  allow_implicit_invocation: true

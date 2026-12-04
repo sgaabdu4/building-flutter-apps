@@ -213,7 +213,9 @@ def pubspec_texts(top: Path) -> dict[str, bytes]:
     return PUBSPECS[top]
 
 
-def marked_packages(top: Path, packages: set[str]) -> set[str]:
+def marked_packages(
+    top: Path, packages: set[str], temp_dir: str | None = None
+) -> set[str]:
     """Which of the package folders hold a file that a mark exempts: one `git check-attr` for every folder not asked about yet."""
     known = MARKED_PACKAGES.setdefault(top, {})
     fresh = sorted(packages - known.keys())
@@ -229,7 +231,7 @@ def marked_packages(top: Path, packages: set[str]) -> set[str]:
             for name in [
                 *(name for name in files if name in marked),
                 *(
-                    marked_by_git(top, fresh_files, GENERATED_KEYS)
+                    marked_by_git(top, fresh_files, GENERATED_KEYS, temp_dir=temp_dir)
                     if fresh_files
                     else ()
                 ),
@@ -240,7 +242,7 @@ def marked_packages(top: Path, packages: set[str]) -> set[str]:
     return {package for package in packages if known[package]}
 
 
-def claims(top: Path) -> tuple[list[str], set[str]]:
+def claims(top: Path, temp_dir: str | None = None) -> tuple[list[str], set[str]]:
     """The folders that marks of the root `.gitattributes` claim, and the package folders outside them that share a pubspec name with one: the only sources a proof can ask about."""
     if top not in CLAIMED:
         texts = pubspec_texts(top)
@@ -261,7 +263,7 @@ def claims(top: Path) -> tuple[list[str], set[str]]:
             if package_name(data.decode(errors="replace")) in names
             and not inside(path, folders)
         }
-        marked_packages(top, sources)
+        marked_packages(top, sources, temp_dir=temp_dir)
         CLAIMED[top] = (folders, sources)
     return CLAIMED[top]
 
@@ -284,7 +286,7 @@ def runtime_text(relative: str, data: bytes) -> bytes:
     return b"".join(kept).rstrip(b"\r\n") + b"\n"
 
 
-def derived_copy(top: Path, folder: str) -> str | None:
+def derived_copy(top: Path, folder: str, temp_dir: str | None = None) -> str | None:
     """None when the tracked files under the folder are byte copies of a tracked package of the same pubspec name that no mark exempts (a `pubspec.yaml` is compared without its `dev_dependencies`, and a `pubspec.lock` that the copy adds is pub's own output); otherwise what is wrong, naming the first file that differs. It reads the index, never the disk."""
     index = tracked_index(top)
     pubspecs = pubspec_texts(top)
@@ -293,7 +295,7 @@ def derived_copy(top: Path, folder: str) -> str | None:
     name = package_name(own.decode(errors="replace")) if own is not None else None
     if name is None:
         return "it holds no pubspec.yaml, so no package is its source"
-    folders, _ = claims(top)
+    folders, _ = claims(top, temp_dir=temp_dir)
     candidates = {
         PurePosixPath(path).parent.as_posix()
         for path, data in pubspecs.items()
@@ -301,7 +303,7 @@ def derived_copy(top: Path, folder: str) -> str | None:
         and not inside(path, folders)
         and package_name(data.decode(errors="replace")) == name
     }
-    sources = sorted(candidates - marked_packages(top, candidates))
+    sources = sorted(candidates - marked_packages(top, candidates, temp_dir=temp_dir))
     if not sources:
         return f"no unmarked tracked package is named {name}"
     first = ""
@@ -354,9 +356,9 @@ def same_file(top: Path, held: str, source: str, path: str) -> bool:
     ) == runtime_text(relative.as_posix(), original.read_bytes())
 
 
-def proven_copy(top: Path, folder: str) -> str | None:
+def proven_copy(top: Path, folder: str, temp_dir: str | None = None) -> str | None:
     if (top, folder) not in PROOFS:
-        PROOFS[top, folder] = derived_copy(top, folder)
+        PROOFS[top, folder] = derived_copy(top, folder, temp_dir=temp_dir)
     return PROOFS[top, folder]
 
 
@@ -408,7 +410,9 @@ def folder_of(pattern: str, name: str) -> str | None:
     return None
 
 
-def hidden_by_exact_marks(root: Path, name: str, keys: set[str]) -> bool:
+def hidden_by_exact_marks(
+    root: Path, name: str, keys: set[str], temp_dir: str | None = None
+) -> bool:
     top = repository_top(root)
     full = PurePosixPath((root.resolve() / name).relative_to(top).as_posix())
     folder = full.parent
@@ -429,7 +433,10 @@ def hidden_by_exact_marks(root: Path, name: str, keys: set[str]) -> bool:
             return True
         held = folder_of(pattern, relative)
         prefix = str(full)[: len(str(full)) - len(relative)]
-        if held is not None and proven_copy(top, prefix + held) is None:
+        if (
+            held is not None
+            and proven_copy(top, prefix + held, temp_dir=temp_dir) is None
+        ):
             return True
     return False
 
@@ -460,11 +467,13 @@ def copy_findings(root: Path) -> list[str]:
     return found
 
 
-def marked_by_git(root: Path, names: list[str], keys: set[str]) -> set[str]:
+def marked_by_git(
+    root: Path, names: list[str], keys: set[str], temp_dir: str | None = None
+) -> set[str]:
     import tempfile
 
     # A live stdin pipe deadlocked against git's per-path output on macOS (issue 375).
-    with tempfile.TemporaryFile() as paths:
+    with tempfile.TemporaryFile(dir=temp_dir) as paths:
         paths.write(("\0".join(names) + "\0").encode())
         paths.seek(0)
         listed = subprocess.run(
@@ -495,7 +504,10 @@ def marked_by_git(root: Path, names: list[str], keys: set[str]) -> set[str]:
 
 
 def generated_sources(
-    root: Path, names: list[str], generated_only: bool = False
+    root: Path,
+    names: list[str],
+    generated_only: bool = False,
+    temp_dir: str | None = None,
 ) -> set[str]:
     if not names:
         return set()
@@ -503,7 +515,11 @@ def generated_sources(
     if listed.issuperset(names) and not generated_only:
         return generated.intersection(names)
     keys = {"linguist-generated"} if generated_only else GENERATED_KEYS
-    marked = marked_by_git(root, names, keys)
+    marked = marked_by_git(root, names, keys, temp_dir=temp_dir)
     if keys == GENERATED_KEYS and root.resolve() == repository_top(root):
         ASKED[root.resolve()] = (set(names), set(marked))
-    return {name for name in marked if hidden_by_exact_marks(root, name, keys)}
+    return {
+        name
+        for name in marked
+        if hidden_by_exact_marks(root, name, keys, temp_dir=temp_dir)
+    }

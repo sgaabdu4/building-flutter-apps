@@ -322,3 +322,75 @@ def literal_free_lines(root: Path, name: str) -> Callable[[int, str, str | None]
         return blanked[0][number - 1] if same else text
 
     return line
+
+
+JS_SIMPLE_ESCAPES = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+    "0": "\0",
+}
+
+
+def _decode_js_hex(text: str) -> str | None:
+    try:
+        code = int(text, 16)
+    except ValueError:
+        return None
+    return chr(code) if 0 <= code <= 0x10FFFF else None
+
+
+def _decode_js_unicode(raw: str, idx: int) -> tuple[str, int] | None:
+    if raw[idx : idx + 1] == "{" and (close := raw.find("}", idx + 1)) > idx + 1:
+        decoded = _decode_js_hex(raw[idx + 1 : close])
+        return (decoded, close + 1) if decoded is not None else None
+    if (
+        idx + 4 <= len(raw)
+        and (decoded := _decode_js_hex(raw[idx : idx + 4])) is not None
+    ):
+        return decoded, idx + 4
+    return None
+
+
+def _decode_js_escape(raw: str, idx: int) -> tuple[str, int]:
+    ch = raw[idx]
+    if ch in "\r\n\u2028\u2029":
+        return "", idx + (2 if raw[idx : idx + 2] == "\r\n" else 1)
+    if (
+        ch == "x"
+        and idx + 3 <= len(raw)
+        and (decoded := _decode_js_hex(raw[idx + 1 : idx + 3])) is not None
+    ):
+        return decoded, idx + 3
+    if ch == "u" and (uni := _decode_js_unicode(raw, idx + 1)) is not None:
+        return uni
+    return JS_SIMPLE_ESCAPES.get(ch, ch), idx + 1
+
+
+def unescape_js_string(raw: str) -> str:
+    """Decode JavaScript/TypeScript string literal escapes (\\uXXXX, \\u{...}, \\xXX, continuations, simple escapes)."""
+    if "\\" not in raw:
+        return raw
+    out: list[str] = []
+    idx, length = 0, len(raw)
+    while idx < length:
+        if raw[idx] == "\\" and idx + 1 < length:
+            decoded, idx = _decode_js_escape(raw, idx + 1)
+            out.append(decoded)
+        else:
+            out.append(raw[idx])
+            idx += 1
+    return "".join(out)
+
+
+def newline_offsets(text: str) -> list[int]:
+    """Byte/char offsets of each newline in text for O(log N) line lookup."""
+    offsets: list[int] = []
+    pos = text.find("\n")
+    while pos != -1:
+        offsets.append(pos)
+        pos = text.find("\n", pos + 1)
+    return offsets

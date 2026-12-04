@@ -24,18 +24,23 @@ from dart_test_report import dart_events, failure_summary
 from fallow_report import finding_lines as fallow_findings
 from fallow_report import reads_coverage, sdk_binaries, validate_fallow, write_istanbul
 from gate_config import Gate, Group, JsonObject
-from gate_schedule import QUICK_ROLES
+from gate_schedule import QUICK_ROLES, STATIC_ROLES
 from project_setup import package_script_invocation
 from react_report import finding_lines as react_findings
 from react_report import incomplete_reason
 from scan_findings import (
     dart_performance_findings,
     decimate_findings,
+    deno_audit_findings,
     import_linter_findings,
     jscpd_findings,
+    performance_budget_findings,
+    performance_xcode_findings,
     semgrep_findings,
     trivy_findings,
+    validate_semgrep_log,
 )
+from semgrep_report import validate_semgrep
 
 SHELL_OPERATOR = re.compile(r"[;&|]")
 WARNINGS_LINE = re.compile(r"^Warnings$", re.MULTILINE)
@@ -75,11 +80,16 @@ def emit_dart_test_failure(
 
 
 def quick_groups(
-    groups: list[Group], quick: bool = True, installed: frozenset[str] = frozenset()
+    groups: list[Group],
+    quick: bool = True,
+    installed: frozenset[str] = frozenset(),
+    static: bool = False,
 ) -> list[Group]:
     if not quick:
         return groups
     from process_group import INSTALL_ROLES, install_key
+
+    roles = STATIC_ROLES if static else QUICK_ROLES
 
     return [
         {
@@ -87,7 +97,7 @@ def quick_groups(
             "checks": [
                 gate
                 for gate in group["checks"]
-                if gate.get("role") in QUICK_ROLES
+                if gate.get("role") in roles
                 or (
                     gate.get("role") in INSTALL_ROLES
                     and install_key(group) not in installed
@@ -174,14 +184,17 @@ def completed_tests(path: Path, kind: str) -> int:
         )
     if kind == "xcode-tests":
         summary = json.loads(path.read_text())
-        passed = summary.get("passedTests")
-        if (
-            summary.get("result") != "Passed"
-            or summary.get("failedTests") != 0
-            or type(passed) is not int
-        ):
-            raise ValueError("Test report does not contain a successful completed run")
-        return passed
+        if isinstance(summary, dict):
+            passed, failed = summary.get("passedTests"), summary.get("failedTests")
+            if (
+                summary.get("result") == "Passed"
+                and type(failed) is int
+                and failed == 0
+                and type(passed) is int
+                and passed >= 0
+            ):
+                return passed
+        raise ValueError("Test report does not contain a successful completed run")
     try:
         tree = junit_root(path)
     except FileNotFoundError:
@@ -212,7 +225,9 @@ def reported_skips(path: Path, kind: str) -> set[str]:
             if event.get("type") == "testDone" and event.get("skipped") is True
         }
     if kind == "xcode-tests":
-        return set()
+        summary = json.loads(path.read_text())
+        skipped = summary.get("skippedTests", 0) if isinstance(summary, dict) else 0
+        return {f"{skipped} skipped"} if type(skipped) is int and skipped > 0 else set()
     tree = junit_root(path)
     return {
         test.get("name", "").split("[", 1)[0]
@@ -286,14 +301,6 @@ def expected_coverage(
             )
         )
     return {file: files[file] for file in expected}
-
-
-def line_coverage(
-    path: Path, kind: str, directory: Path, expected: set[Path]
-) -> tuple[int, int]:
-    return coverage_totals(
-        path, kind, directory, expected_coverage(path, kind, directory, expected)
-    )
 
 
 def coverage_totals(
@@ -381,55 +388,6 @@ def osv_unfixed_only(path: Path) -> bool:
     from osv_report import osv_unfixed_only as unfixed_only
 
     return unfixed_only(path)
-
-
-def validate_semgrep(path: Path, directory: Path | None = None) -> None:
-    try:
-        report = json.loads(path.read_text())
-        if results := report["results"]:
-            raise ValueError(
-                f"Semgrep reports {len(results)} findings; fix each as its message says: "
-                + "; ".join(
-                    f"{item['path']}:{item['start']['line']} {item['extra']['message']}"
-                    for item in results[:30]
-                )
-            )
-        from hot_paths import require_parsed
-
-        require_parsed(report["errors"], directory)
-        if report["skipped_rules"] != [] or report["paths"].get("skipped", []) != []:
-            raise ValueError("Semgrep reports skipped analysis")
-        scanned, timing = report["paths"]["scanned"], report["time"]
-        for values in (scanned, timing["rules"]):
-            if (
-                not isinstance(values, list)
-                or not values
-                or not all(isinstance(value, str) and value.strip() for value in values)
-            ):
-                raise ValueError(
-                    "Semgrep requires scanned files and executed rules (--time)"
-                )
-        if timeouts := timing.get("fixpoint_timeouts", []):
-            paths = {(t.get("location") or {}).get("path") for t in timeouts}
-            named = ", ".join(sorted(p for p in paths if p))
-            raise ValueError(
-                f"Semgrep ran out of time on {named}. If a file holds big tables of "
-                "text constants, move them to a data module, then run the same check again"
-                if named
-                else "Semgrep ran out of time and named no file; run the same check again"
-            )
-        targets = timing["targets"]
-        if not isinstance(targets, list) or {t["path"] for t in targets} != set(
-            scanned
-        ):
-            raise ValueError("Semgrep timing scope does not match scanned files")
-        sizes = [target["num_bytes"] for target in targets]
-        if not all(type(size) is int and size >= 0 for size in sizes) or not sum(sizes):
-            raise ValueError("Semgrep report contains no source content")
-    except (KeyError, TypeError, AttributeError) as error:
-        raise ValueError(
-            "Semgrep report is incomplete or malformed; use --time"
-        ) from error
 
 
 def validate_import_linter(path: Path) -> None:
@@ -635,10 +593,20 @@ def validate_dart_decimate(path: Path) -> None:
         raise ValueError("Dart Decimate report is incomplete or malformed") from error
 
 
+JSCPD_SCRIPT_FORMATS = frozenset({"typescript", "javascript", "tsx", "jsx"})
+
+
+def jscpd_supported_formats(formats: object) -> bool:
+    if not isinstance(formats, dict) or not formats:
+        return False
+    keys = set(formats)
+    return keys in ({"python"}, {"swift"}) or keys <= JSCPD_SCRIPT_FORMATS
+
+
 def jscpd_scanned(path: Path) -> bool:
     try:
         formats = json.loads(path.read_text())["statistics"]["formats"]
-        return set(formats) in ({"python"}, {"swift"}) and all(
+        return jscpd_supported_formats(formats) and all(
             type(summary["sources"]) is int and summary["sources"] > 0
             for summary in formats.values()
         )
@@ -663,10 +631,12 @@ def validate_jscpd(path: Path, below_minimum: Callable[[], bool] | None = None) 
                 "jscpd: every file is below jscpd's --min-tokens, so no clone can exist"
             )
             return
-        if not isinstance(formats, dict) or set(formats) not in ({"python"}, {"swift"}):
-            raise ValueError("jscpd report requires Python or Swift analysis")
-        analysed = next(iter(formats.values()))
-        for summary in (analysed, total):
+        if not jscpd_supported_formats(formats):
+            raise ValueError(
+                "jscpd report requires Python or Swift or JavaScript/TypeScript analysis"
+            )
+        summaries = list(formats.values())
+        for summary in (*summaries, total):
             for key in (
                 "clones",
                 "duplicatedLines",
@@ -679,10 +649,17 @@ def validate_jscpd(path: Path, below_minimum: Callable[[], bool] | None = None) 
                 value = summary[key]
                 if type(value) not in (int, float) or value != 0:
                     raise ValueError("jscpd reports duplication or invalid counts")
-            for key in ("sources", "lines", "tokens"):
-                value = summary[key]
-                if type(value) is not int or value <= 0 or value != analysed[key]:
-                    raise ValueError("jscpd analysis scope is empty or inconsistent")
+        for key in ("sources", "lines", "tokens"):
+            value = total[key]
+            if (
+                type(value) is not int
+                or value <= 0
+                or any(
+                    type(item[key]) is not int or item[key] <= 0 for item in summaries
+                )
+                or value != sum(item[key] for item in summaries)
+            ):
+                raise ValueError("jscpd analysis scope is empty or inconsistent")
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError("jscpd report is incomplete or malformed") from error
 
@@ -701,8 +678,8 @@ def osv_lockfiles(command: list[str], directory: Path) -> list[str]:
 
 
 def jscpd_below_minimum(command: list[str], directory: Path, timeout: float) -> bool:
-    """An empty jscpd scope is real only if the smallest --min-tokens still scans nothing."""
-    options = {"--min-tokens", "-k", "--output", "-o"}
+    """An empty jscpd scope is real only if the smallest token and line limits still scan nothing."""
+    options = {"--min-tokens", "-k", "--min-lines", "-l", "--output", "-o"}
     rescan = [
         argument
         for index, argument in enumerate(command)
@@ -711,7 +688,7 @@ def jscpd_below_minimum(command: list[str], directory: Path, timeout: float) -> 
     ]
     with tempfile.TemporaryDirectory(prefix="hard-eng-jscpd-") as output:
         subprocess.run(
-            [*rescan, "--min-tokens", "1", "--output", output],
+            [*rescan, "--min-tokens", "1", "--min-lines", "1", "--output", output],
             cwd=directory,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -742,6 +719,8 @@ def validate_scanner_report(
         validate_fallow(path, sdk_binaries(directory), directory)
     elif scanner == "semgrep":
         validate_semgrep(path, directory)
+    elif scanner == "deno-audit":
+        validate_deno_audit(path, directory)
     else:
         SCANNERS[scanner](path)
 
@@ -843,13 +822,27 @@ def validate_gitleaks(path: Path) -> None:
 
 
 def validate_performance_junit(path: Path) -> None:
-    if not completed_tests(path, "junit"):
-        raise ValueError("No performance tests ran")
+    from performance_reports import validate_performance_junit as validate
+
+    validate(path)
 
 
 def validate_performance_dart(path: Path) -> None:
-    if not completed_tests(path, "dart-tests"):
-        raise ValueError("No performance tests ran")
+    from performance_reports import validate_performance_dart as validate
+
+    validate(path)
+
+
+def validate_performance_xcode(path: Path) -> None:
+    from performance_reports import validate_performance_xcode as validate
+
+    validate(path)
+
+
+def validate_performance_budget(path: Path) -> None:
+    from performance_reports import validate_performance_budget as validate
+
+    validate(path)
 
 
 def validate_lighthouse(path: Path) -> None:
@@ -893,10 +886,18 @@ def validate_lighthouse(path: Path) -> None:
         )
 
 
+def validate_deno_audit(path: Path, directory: Path | None = None) -> None:
+    from deno_setup import validate_deno_audit as validate
+
+    validate(path, directory)
+
+
 SCANNERS = {
     "lighthouse-ci": validate_lighthouse,
     "performance-junit": validate_performance_junit,
     "performance-dart": validate_performance_dart,
+    "performance-xcode": validate_performance_xcode,
+    "performance-budget": validate_performance_budget,
     "import-linter": validate_import_linter,
     "deptry": validate_deptry,
     "dart-decimate": validate_dart_decimate,
@@ -905,6 +906,7 @@ SCANNERS = {
     "fallow": validate_fallow,
     "osv": validate_osv,
     "osv-image": validate_osv_image,
+    "deno-audit": validate_deno_audit,
     "semgrep": validate_semgrep,
     "gitleaks": validate_gitleaks,
     "jscpd": validate_jscpd,
@@ -920,5 +922,12 @@ FINDING_READERS = {
     "jscpd": jscpd_findings,
     "import-linter": import_linter_findings,
     "performance-dart": dart_performance_findings,
+    "performance-xcode": performance_xcode_findings,
+    "performance-budget": performance_budget_findings,
+    "deno-audit": deno_audit_findings,
 }
-SCANNER_LOGS = {"deptry": validate_deptry_log, "trivy": validate_trivy_log}
+SCANNER_LOGS = {
+    "deptry": validate_deptry_log,
+    "trivy": validate_trivy_log,
+    "semgrep": validate_semgrep_log,
+}

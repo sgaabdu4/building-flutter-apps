@@ -2,10 +2,20 @@
 
 import re
 import subprocess
+from bisect import bisect_left
 from pathlib import Path, PurePosixPath
 
-from gate_config import SOURCE_FILE, repository_files
+from gate_config import SOURCE_FILE, regular_file
 from plans import _git_output, _is_test
+from project_files import GIT_LISTING
+from source_scan import (
+    NOT_LINE_BREAK,
+    blank_spans,
+    comment_spans,
+    newline_offsets,
+    outside,
+    scanned_spans,
+)
 
 RETIRED_STATUS = re.compile(r"(?m)^Status: Retired\b")
 PROOF_KIND = re.compile(r"(?m)^Proof: (check|guidance) *$")
@@ -18,8 +28,24 @@ REQUIREMENT_FILES = (
 REQUIREMENT_ID = re.compile(
     r"\b(?:HE-[A-Z0-9]+(?:-[A-Z0-9]+)*|REQ-[A-Z0-9]+(?:-[A-Z0-9]+)+)\b"
 )
-TEST_CALL = re.compile(r"""\b(?:test|it|testWidgets)\(\s*(['"])(.+?)\1""")
+TEST_CALL = re.compile(r"""\b(?:test|it|testWidgets)\s*\(\s*(['"`])([^\n]+?)\1""")
+TEST_CALL_HEAD = re.compile(r"\b(?:test|it|testWidgets)\s*\(")
+PROP_CALL_HEAD = re.compile(r"\b(?:test|it)(?:\.\w+)*\.prop\s*\(")
+QUOTED_TITLE = re.compile(r"""\s*(['"`])([^\n]+?)\1""")
+CURRIED_OPEN = re.compile(r"\s*\(")
 PYTHON_TEST = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)")
+RUST_TEST_FN = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)")
+RUST_TEST_ATTR = re.compile(
+    r"^\s*#\s*\[\s*(?:"
+    r"(?:[\w:]+::)?(?:test|rstest|test_case|test_matrix|wasm_bindgen_test|quickcheck|proptest|gtest)\b"
+    r"|kani::proof\b"
+    r"|cfg_attr\([^)]*,\s*(?:[\w:]+::)?test\b"
+    r")"
+)
+CALL_TEST_SUFFIXES = frozenset(
+    {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".dart"}
+)
+DELIM_DELTA = {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}
 Reference = tuple[str, int, str]
 
 
@@ -87,28 +113,145 @@ def requirement_references(root: Path) -> list[tuple[str, int, str]]:
     return found
 
 
-def covering_test(root: Path, path: str, line: int, text: str) -> str | None:
-    """The test whose name, or Python docstring first line, holds the reference."""
-    if not _is_test(PurePosixPath(path)):
+def _curried_title(exec_code: str, code: str, pos: int) -> tuple[int, str] | None:
+    opened = CURRIED_OPEN.match(exec_code, pos)
+    if not opened:
         return None
-    called = TEST_CALL.search(text)
-    if called:
-        return called[2]
-    if not text.strip().startswith(('"""', 'r"""')):
+    found = QUOTED_TITLE.match(code, opened.end())
+    return (found.start(2), found[2]) if found else None
+
+
+def _scan_prop_title(exec_code: str, code: str, pos: int) -> tuple[int, str] | None:
+    depth = 1
+    end = len(exec_code)
+    while pos < end:
+        char = exec_code[pos]
+        depth += DELIM_DELTA.get(char, 0)
+        if depth == 0:
+            return _curried_title(exec_code, code, pos + 1)
+        if depth == 1 and char == "," and (found := QUOTED_TITLE.match(code, pos + 1)):
+            return found.start(2), found[2]
+        pos += 1
+    return None
+
+
+def _index_call_tests(raw: str, suffix: str) -> dict[int, str]:
+    scanned = scanned_spans(raw, suffix)
+    comments = [(start, close) for is_comment, start, close, _ in scanned if is_comment]
+    code = blank_spans(raw, comments)
+    lit_inside = (
+        (piece_start + 1, piece_end - 1)
+        for is_comment, start, close, _ in scanned
+        if not is_comment
+        for piece_start, piece_end in outside(start, close, comments)
+        if piece_end - piece_start > 2
+    )
+    exec_code = blank_spans(code, lit_inside, NOT_LINE_BREAK)
+    offsets = newline_offsets(code)
+    titles: dict[int, str] = {}
+    for match in PROP_CALL_HEAD.finditer(exec_code):
+        if found := _scan_prop_title(exec_code, code, match.end()):
+            titles[bisect_left(offsets, found[0]) + 1] = found[1]
+    for match in TEST_CALL_HEAD.finditer(exec_code):
+        if found := QUOTED_TITLE.match(code, match.end()):
+            titles.setdefault(bisect_left(offsets, found.start(2)) + 1, found[2])
+    return titles
+
+
+def _rust_unblocked_lines(root: Path, path: str) -> list[str]:
+    raw = (root / path).read_text(errors="replace").replace("\r\n", "\n")
+    blocks = (
+        (start, close)
+        for start, close, _ in comment_spans(raw, ".rs")
+        if raw.startswith("/*", start)
+    )
+    return blank_spans(raw, blocks).splitlines()
+
+
+def _has_preceding_rust_test_attr(lines: list[str], line: int) -> bool:
+    for previous in reversed(lines[max(0, line - 9) : line - 1]):
+        prev = previous.strip()
+        if not prev or prev.endswith((";", "{", "}")) or RUST_TEST_FN.match(previous):
+            break
+        if RUST_TEST_ATTR.match(previous):
+            return True
+    return False
+
+
+def _rust_covering_test(lines: list[str], line: int) -> str | None:
+    has_test_attr = _has_preceding_rust_test_attr(lines, line)
+    attr_depth = 0
+    for following in lines[line : line + 10]:
+        stripped = following.strip()
+        if defined := RUST_TEST_FN.match(following):
+            return defined[1] if has_test_attr else None
+        if RUST_TEST_ATTR.match(following):
+            has_test_attr = True
+        if stripped.startswith("#[") or attr_depth > 0:
+            attr_depth = max(0, attr_depth + stripped.count("[") - stripped.count("]"))
+            continue
+        if stripped.startswith("///"):
+            continue
         return None
-    lines = (root / path).read_text(errors="replace").splitlines()
+    return None
+
+
+def _python_covering_test(lines: list[str], line: int) -> str | None:
     for previous in reversed(lines[max(0, line - 6) : line - 1]):
-        defined = PYTHON_TEST.match(previous)
-        if defined:
+        if defined := PYTHON_TEST.match(previous):
             return defined[1]
     return None
 
 
-def requirement_tests(root: Path) -> dict[str, list[Reference]]:
+def _covering_test_cached(
+    root: Path,
+    path: str,
+    line: int,
+    text: str,
+    call_cache: dict[str, dict[int, str]],
+    line_cache: dict[str, list[str]],
+) -> str | None:
+    pure = PurePosixPath(path)
+    if not _is_test(pure):
+        return None
+    suffix = pure.suffix.lower()
+    if suffix in CALL_TEST_SUFFIXES:
+        if path not in call_cache:
+            raw = (root / path).read_text(errors="replace").replace("\r\n", "\n")
+            call_cache[path] = _index_call_tests(raw, suffix)
+        return call_cache[path].get(line)
+    if suffix == ".rs":
+        if path not in line_cache:
+            line_cache[path] = _rust_unblocked_lines(root, path)
+        lines = line_cache[path]
+        if 1 <= line <= len(lines) and lines[line - 1].strip().startswith("///"):
+            return _rust_covering_test(lines, line)
+        return None
+    if called := TEST_CALL.search(text):
+        return called[2]
+    if not text.strip().startswith(('"""', 'r"""')):
+        return None
+    if path not in line_cache:
+        line_cache[path] = (root / path).read_text(errors="replace").splitlines()
+    return _python_covering_test(line_cache[path], line)
+
+
+def covering_test(root: Path, path: str, line: int, text: str) -> str | None:
+    """The test whose name, Python docstring first line, or Rust doc comment holds the reference."""
+    return _covering_test_cached(root, path, line, text, {}, {})
+
+
+def requirement_tests(
+    root: Path, references: list[Reference] | None = None
+) -> dict[str, list[Reference]]:
     """Requirement ID to each covering test: path, line, test name as reported."""
     tests: dict[str, list[Reference]] = {}
-    for path, line, text in requirement_references(root):
-        name = covering_test(root, path, line, text)
+    call_cache: dict[str, dict[int, str]] = {}
+    line_cache: dict[str, list[str]] = {}
+    for path, line, text in (
+        requirement_references(root) if references is None else references
+    ):
+        name = _covering_test_cached(root, path, line, text, call_cache, line_cache)
         if name is None:
             continue
         for requirement in REQUIREMENT_ID.findall(text):
@@ -120,7 +263,7 @@ def unproven_requirements(
     root: Path, entries: dict[str, tuple[str, str]], references: list[Reference]
 ) -> list[str]:
     installed = (root / SOURCE_FILE).is_file() or not (root / "setup.py").is_file()
-    tests = requirement_tests(root)
+    tests = requirement_tests(root, references)
     enforced: set[str] = set()
     linked: set[str] = set()
     for path, _, text in references:
@@ -154,10 +297,23 @@ def copied_requirements(root: Path, entries: dict[str, tuple[str, str]]) -> list
         for sentence in SENTENCE_BOUNDARY.split(definition)
         if len(sentence.split()) >= 8
     ]
+    if not sentences:
+        return []
+    listed = _git_output(
+        root,
+        *GIT_LISTING[1:],
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        ":(icase)*.md",
+    ).split("\0")
     errors: list[str] = []
-    for path in repository_files(root):
-        name = path.relative_to(root).as_posix()
-        if path.suffix.lower() != ".md" or name in REQUIREMENT_FILES:
+    for name in sorted(set(listed) - {""}):
+        path = root / name
+        if name in REQUIREMENT_FILES or not regular_file(path):
             continue
         content = f" {normalized_words(path.read_text(errors='replace'))} "
         errors += [

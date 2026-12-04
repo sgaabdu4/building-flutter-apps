@@ -1,13 +1,17 @@
 """Split a pytest tests gate over CI shards; only a shard run or a full check loads this."""
 
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tokenize
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from decimal import Decimal
+from fnmatch import fnmatchcase
+from glob import has_magic
 from pathlib import Path, PurePosixPath
 from typing import cast
 
@@ -18,6 +22,17 @@ from process_group import run_in_group
 from reports import junit_root
 from retry_forms import PYTEST_FILES
 
+SHARD_TIMES_FILE = "hard-eng.shard-times.json"
+DART_TEST_USAGE = re.compile(
+    r"\b(?:from\s+dart_coverage\b|import\s+dart_coverage\b"
+    r"|text_readers\.read\(\s*['\"]dart['\"]"
+    r"|compile_dart\b"
+    r"|flutter_project\b"
+    r"|pytest\.mark\.dart\b)"
+)
+SKIP_TEST_DIRS = frozenset(
+    {".git", ".venv", "venv", "node_modules", "__pycache__", "fixtures"}
+)
 COLLECTED_FILE = re.compile(r"^(\S.*): [0-9]+$", re.MULTILINE)
 KEPT = "coverage/shards"
 PROVEN = "proven.txt"
@@ -41,6 +56,13 @@ MOVED_VARIABLES = {
 }
 SHORT_CONFIG = re.compile(r"-c(?!-)")
 CHECK_LINE = re.compile(r'(\.hooks/hard-eng\.py check --base "\$BASE_SHA")')
+IMPACT_LINE = re.compile(
+    r'(\.hooks/hard-eng\.py[ \t]+impact[ \t]+--base[ \t]+"\$BASE_SHA"'
+    r"(?:[ \t]+--(?:only|skip)-language[ \t]+\w+)?)"
+    r"(?=[ \t]*(?:[>|&;\n]|$))"
+)
+SHARD_REST_FLAG = re.compile(r"--shard[ \t]+rest\b")
+SHARD_VAR_FLAG = re.compile(r'--shard[ \t]+"\$SHARD"')
 JOB_NAME = re.compile(r"(?m)^  ([\w-]+):\n")
 SHARD_LIST = re.compile(r"(?m)^(        shard: \[)[^\]]*\]$")
 UPLOAD = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1"
@@ -103,6 +125,205 @@ def split(sizes: dict[str, int], count: int) -> list[list[str]]:
         parts[lightest].append(path)
         loads[lightest] += size
     return [sorted(part) for part in parts]
+
+
+def _load_shard_times(root: Path, group: Group, base: Path) -> dict[str, int]:
+    candidates = [root / group["path"] / SHARD_TIMES_FILE]
+    if base.resolve() != (root / group["path"]).resolve():
+        candidates.append(base / SHARD_TIMES_FILE)
+    path = next((candidate for candidate in candidates if candidate.is_file()), None)
+    if path is None:
+        return {}
+    raw: object = json.loads(path.read_text())
+    if not isinstance(raw, dict):
+        raise TypeError(
+            f"{SHARD_TIMES_FILE} must map test paths to millisecond integers"
+        )
+    return {
+        PurePosixPath(key).as_posix(): value
+        for key, value in raw.items()
+        if isinstance(key, str) and type(value) is int and value > 0
+    }
+
+
+def shard_weights(
+    root: Path, group: Group, base: Path, sizes: dict[str, int]
+) -> dict[str, int]:
+    """Use committed deterministic millisecond weights when present, scaling size for new files."""
+    times = _load_shard_times(root, group, base)
+    if not times:
+        return sizes
+    known = {
+        name: times[PurePosixPath(name).as_posix()]
+        for name in sizes
+        if PurePosixPath(name).as_posix() in times
+    }
+    if not known:
+        return sizes
+    total_ms = sum(known.values())
+    total_bytes = max(sum(sizes[name] for name in known), 1)
+    return {
+        name: known[name] if name in known else max(1, (size * total_ms) // total_bytes)
+        for name, size in sizes.items()
+    }
+
+
+def _pytest_table(path: Path) -> dict[str, object] | None:
+    section = file_sections(path)
+    if path.name == "pyproject.toml":
+        table = section("tool.pytest") or {}
+        legacy = table.get("ini_options")
+        native = {key: table[key] for key in table if key != "ini_options"}
+        return native or (legacy if isinstance(legacy, dict) else None)
+    return section("tool:pytest" if path.name == "setup.cfg" else "pytest")
+
+
+def _string_list(value: object, default: list[str]) -> list[str]:
+    if isinstance(value, list):
+        items = [str(item) for item in value if str(item).strip()]
+        return items or default
+    if isinstance(value, str) and value.strip():
+        return value.split()
+    return default
+
+
+def _pytest_discovery(directory: Path) -> tuple[Path, list[str], list[str]]:
+    folder = directory.resolve()
+    for base in (folder, *folder.parents):
+        for name in PYTEST_FILES:
+            candidate = base / name
+            if not candidate.is_file():
+                continue
+            found = _pytest_table(candidate)
+            if found is None and not name.endswith(("pytest.toml", "pytest.ini")):
+                continue
+            table = found or {}
+            return (
+                base,
+                _string_list(table.get("testpaths"), ["."]),
+                _string_list(table.get("python_files"), ["test_*.py", "*_test.py"]),
+            )
+    return folder, ["."], ["test_*.py", "*_test.py"]
+
+
+def _testpath_starts(base: Path, entry: str) -> list[Path]:
+    raw = (
+        sorted(base.glob(entry))
+        if has_magic(entry) and not Path(entry).is_absolute()
+        else [base / entry]
+    )
+    return [
+        resolved
+        for path in raw
+        if (resolved := path.resolve()).exists() and resolved.is_relative_to(base)
+    ]
+
+
+def _testpath_files(start: Path, patterns: list[str]) -> tuple[list[Path], bool]:
+    if start.is_file():
+        if start.suffix != ".py" or start.name in {"conftest.py", "__init__.py"}:
+            return [], False
+        matches_pattern = any(fnmatchcase(start.name, pattern) for pattern in patterns)
+        return [start], not matches_pattern
+    return (
+        [
+            path
+            for path in sorted(start.rglob("*.py"))
+            if path.is_file()
+            and any(fnmatchcase(path.name, pattern) for pattern in patterns)
+        ],
+        False,
+    )
+
+
+def _discover_test_files(
+    root: Path, group: Group, every: list[Group] | None = None
+) -> tuple[Path, dict[str, int], bool]:
+    directory = (root / group["path"]).resolve()
+    base, testpaths, patterns = _pytest_discovery(directory)
+    children = [
+        (root / child["path"]).resolve()
+        for child in (every or [])
+        if (root / child["path"]).resolve() != directory
+        and (root / child["path"]).resolve().is_relative_to(directory)
+    ]
+    sizes: dict[str, int] = {}
+    ambiguous = False
+    for entry in testpaths:
+        for start in _testpath_starts(base, entry):
+            files, file_ambiguous = _testpath_files(start, patterns)
+            for path in files:
+                rel = path.relative_to(base)
+                if SKIP_TEST_DIRS & set(rel.parts) or any(
+                    path.is_relative_to(child) for child in children
+                ):
+                    continue
+                sizes[rel.as_posix()] = path.stat().st_size
+                if file_ambiguous:
+                    ambiguous = True
+    return base, sizes, ambiguous
+
+
+def discover_test_files(
+    root: Path, group: Group, every: list[Group] | None = None
+) -> tuple[Path, dict[str, int]]:
+    """List pytest test files and byte sizes using only stdlib before pytest exists."""
+    base, sizes, _ = _discover_test_files(root, group, every)
+    return base, sizes
+
+
+def _code_uses_dart(path: Path) -> bool:
+    text = path.read_text(errors="replace")
+    if not DART_TEST_USAGE.search(text):
+        return False
+    lines = io.StringIO(text).readlines()
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    out: list[str] = []
+    cursor = 0
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type in (tokenize.COMMENT, tokenize.FSTRING_MIDDLE) or (
+                tok.type == tokenize.STRING and tok.string not in {"'dart'", '"dart"'}
+            ):
+                start = offsets[tok.start[0] - 1] + tok.start[1]
+                end = offsets[tok.end[0] - 1] + tok.end[1]
+                out.append(text[cursor:start])
+                if tok.type == tokenize.STRING:
+                    out.append('""')
+                cursor = end
+    except (tokenize.TokenError, IndentationError):
+        return True
+    out.append(text[cursor:])
+    return bool(DART_TEST_USAGE.search("".join(out)))
+
+
+def shard_needs_dart(
+    root: Path, group: Group, gate: Gate, every: list[Group] | None = None
+) -> bool:
+    """True when this shard's pytest files invoke Hard Eng's Dart helpers or mark `dart`."""
+    if (
+        gate.get("role") != "tests"
+        or "pytest" not in gate["command"]
+        or not (root / ".hooks/dart_declarations.pubspec.lock").is_file()
+    ):
+        return False
+    base, sizes, ambiguous = _discover_test_files(root, group, every)
+    if not sizes:
+        return False
+    part = gate.get("part")
+    count = gate.get("shards")
+    if (
+        not ambiguous
+        and isinstance(part, str)
+        and part.isdecimal()
+        and isinstance(count, int)
+    ):
+        names = split(shard_weights(root, group, base, sizes), count)[int(part) - 1]
+    else:
+        names = sorted(sizes)
+    return any(_code_uses_dart(base / name) for name in names)
 
 
 def require_pytest(groups: list[Group]) -> None:
@@ -372,7 +593,9 @@ def part_command(
         return [], coverage
     require_no_path(root, group, gate, command)
     base, sizes = collected(root, group, gate, command, timeout)
-    names = split(sizes, gate["shards"])[int(gate["part"]) - 1]
+    names = split(shard_weights(root, group, base, sizes), gate["shards"])[
+        int(gate["part"]) - 1
+    ]
     folder = shard_folder(root, gate["part"], group)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "shard-files.txt").write_text("".join(f"{name}\n" for name in names))
@@ -583,7 +806,9 @@ def split_job(content: str, numbers: str) -> str | None:
         return None
     rest = content[start + len(HEADER) :].rstrip("\n") + "\n"
     checks = CHECK_LINE.sub(lambda match: match[1] + " --shard rest", rest)
+    checks = IMPACT_LINE.sub(lambda match: match[1] + " --shard rest", checks)
     tests = CHECK_LINE.sub(lambda match: match[1] + ' --shard "$SHARD"', rest)
+    tests = IMPACT_LINE.sub(lambda match: match[1] + ' --shard "$SHARD"', tests)
     tests = tests.replace(
         "    env:\n", "    env:\n      SHARD: ${{ matrix.shard }}\n", 1
     )
@@ -625,16 +850,30 @@ def add_fallow_report(template: str, content: str) -> str:
     )
 
 
+def _migrate_split_impact(content: str) -> str:
+    head, found, rest = content.partition("\n  checks:\n")
+    if not found or "\n  tests:\n" not in rest:
+        return content
+    checks, sep, tail = rest.partition("\n  tests:\n")
+    tests, gate_sep, gate_job = tail.partition("\n  hard-eng:\n")
+    if SHARD_REST_FLAG.search(checks):
+        checks = IMPACT_LINE.sub(r"\1 --shard rest", checks)
+    if SHARD_VAR_FLAG.search(tests):
+        tests = IMPACT_LINE.sub(r'\1 --shard "$SHARD"', tests)
+    return head + found + checks + sep + tests + gate_sep + gate_job
+
+
 def one_job(content: str) -> str:
     """The one-job workflow back from the generated split form; any other workflow is unchanged."""
-    shards = SHARD_LIST.search(content)
-    head, found, rest = content.partition(CHECKS_HEADER)
+    normalized = _migrate_split_impact(content)
+    shards = SHARD_LIST.search(normalized)
+    head, found, rest = normalized.partition(CHECKS_HEADER)
     if shards is None or not found:
         return content
     body = rest.partition("\n  tests:\n")[0].replace(" --shard rest", "")
     restored = head + HEADER + body
-    numbers = content[shards.end(1) : shards.end() - 1]
-    return restored if split_job(restored, numbers) == content else content
+    numbers = normalized[shards.end(1) : shards.end() - 1]
+    return restored if split_job(restored, numbers) == normalized else content
 
 
 def split_test_shards(config: GateConfig, content: str) -> str:
@@ -656,7 +895,8 @@ def split_test_shards(config: GateConfig, content: str) -> str:
     numbers = ", ".join(str(number) for number in range(1, count + 1))
     names = JOB_NAME.findall(content.partition("\njobs:\n")[2])
     if names == ["checks", "tests", "hard-eng"]:
-        return SHARD_LIST.sub(lambda match: match[1] + numbers + "]", content)
+        updated = _migrate_split_impact(content)
+        return SHARD_LIST.sub(lambda match: match[1] + numbers + "]", updated)
     split = split_job(content, numbers)
     if split is None:
         print(SHARD_NOTE, file=sys.stderr)

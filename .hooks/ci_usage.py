@@ -181,6 +181,12 @@ def ci_usage(
 ) -> int:
     """Print billed Actions minutes by workflow, event and job, the slowest jobs' queue,
     setup and run time, and jobs run on both push and PR."""
+    from forge import detect_forge
+
+    if detect_forge(root) == "gitlab":
+        from gitlab_tools import gitlab_ci_usage
+
+        return gitlab_ci_usage(root, repository, days, limit)
     from shipping import git, origin_repository
 
     repository = repository or origin_repository(
@@ -342,6 +348,19 @@ def reused_pull_request(root: Path, base: str) -> str | None:
     """The commit whose passed required checks already cover this branch push or release PR; a GitHub server error is asked again."""
     from shipping import ShippingError, load_policy
 
+    if (
+        os.environ.get("GITLAB_CI") == "true"
+        and os.environ.get("GITHUB_ACTIONS") != "true"
+    ):
+        try:
+            policy = load_policy(root, required=False)
+        except ShippingError:
+            return None
+        if policy is None:
+            return None
+        from gitlab_tools import gitlab_reused_pull_request
+
+        return gitlab_reused_pull_request(root, base, policy)
     try:
         policy = load_policy(root, required=False)
         event = os.environ.get("GITHUB_EVENT_NAME")

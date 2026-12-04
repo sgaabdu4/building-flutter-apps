@@ -1,13 +1,16 @@
 """The checks the tidy runs before it removes anything, and the commands they use."""
 
+import fcntl
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
 import unicodedata
-from contextlib import suppress
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 
@@ -109,36 +112,83 @@ def process_links(process: Path) -> set[str] | None:
     return found
 
 
-def proc_paths(proc: Path = Path("/proc")) -> set[str] | None:
-    found: set[str] = set()
+def mine(process: Path) -> bool:
+    try:
+        return process.stat().st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+def proc_files(
+    proc: Path = Path("/proc"), own: bool = False
+) -> list[tuple[int, str]] | None:
+    found: list[tuple[int, str]] = []
     for process in proc.iterdir():
         if process.name.isdigit() and int(process.name) != os.getpid():
+            if own and not mine(process):
+                continue
             links = process_links(process)
             if links is None:
                 return None
-            found |= links
+            found += [(int(process.name), name) for name in sorted(links)]
     return found
+
+
+def open_files(own: bool = False) -> list[tuple[int, str]] | None:
+    """Each process (not this one) with a path as its folder or open file, as (process, path), or only those of our account with `own`; None when the host cannot say."""
+    if os.name != "posix":
+        return None
+    if Path("/proc/self/cwd").exists():
+        return proc_files(own=own)
+    if shutil.which("lsof") is None:
+        return None
+    account = ["-u", str(os.getuid())] if own else []
+    done = tidy_run(Path("/"), 60, "lsof", "-n", "-P", "-w", *account, "-F", "pn")
+    if done.returncode not in {0, 1}:
+        raise TidyStop(f"`lsof` exited {done.returncode}")
+    found: list[tuple[int, str]] = []
+    process = os.getpid()
+    for line in done.stdout.splitlines():
+        if line.startswith("p"):
+            process = int(line[1:])
+        elif line.startswith("n/") and process != os.getpid():
+            found.append((process, line[1:]))
+    return found or None
 
 
 def open_paths() -> set[str] | None:
     """Every path a process has as its folder or open file; None when the host cannot say."""
-    if os.name != "posix":
-        return None
-    if Path("/proc/self/cwd").exists():
-        return proc_paths()
-    if shutil.which("lsof") is None:
-        return None
-    done = tidy_run(Path("/"), 60, "lsof", "-n", "-P", "-w", "-F", "pn")
-    if done.returncode not in {0, 1}:
-        raise TidyStop(f"`lsof` exited {done.returncode}")
-    names: set[str] = set()
-    mine = False
-    for line in done.stdout.splitlines():
-        if line.startswith("p"):
-            mine = line[1:] == str(os.getpid())
-        elif line.startswith("n/") and not mine:
-            names.add(line[1:])
-    return names or None
+    files = open_files()
+    return None if files is None else {name for _, name in files}
+
+
+def stop_inside(path: Path, seconds: float = 3) -> None:
+    """Stop every process of our account that has the folder as its working folder or holds a file in it, so nothing writes there while it is removed. A host that cannot list them stops none; each pass also signals a child that a stopped process forked meanwhile."""
+    left: set[int] = set()
+    where = {fold(path), fold(path.resolve())}
+
+    def holders() -> set[int]:
+        try:
+            files = open_files(own=True) or []
+        except TidyStop:
+            return set()
+        return {process for process, name in files if under(where, name)} - left
+
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        deadline = time.monotonic() + seconds
+        while found := holders():
+            for process in found:
+                try:
+                    os.kill(process, signum)
+                except PermissionError:
+                    left.add(process)
+                except ProcessLookupError:
+                    continue
+            time.sleep(0.1)
+            if time.monotonic() >= deadline:
+                break
+        else:
+            return
 
 
 def fold(path: str | Path) -> str:
@@ -150,13 +200,16 @@ def same_place(first: Path, second: Path) -> bool:
     return fold(first) == fold(second)
 
 
+def under(prefixes: set[str], name: str) -> bool:
+    folded = fold(name)
+    return any(
+        folded == prefix or folded.startswith(prefix + os.sep) for prefix in prefixes
+    )
+
+
 def inside(path: Path, names: set[str]) -> bool:
     prefixes = {fold(path), fold(path.resolve())}
-    return any(
-        folded == prefix or folded.startswith(prefix + os.sep)
-        for folded in map(fold, names)
-        for prefix in prefixes
-    )
+    return any(under(prefixes, name) for name in names)
 
 
 def foreign_folder(worktree: Path, target: Path) -> bool:
@@ -193,6 +246,100 @@ def cargo_target(worktree: Path) -> bool:
     with suppress(OSError):
         return tag.read_text().startswith(CARGO_SIGNATURE)
     return False
+
+
+def flutter_build_cache(worktree: Path) -> bool:
+    return (worktree / "pubspec.yaml").is_file() and (
+        worktree / ".dart_tool/flutter_build"
+    ).is_dir()
+
+
+def next_build_cache(worktree: Path) -> bool:
+    return (worktree / "package.json").is_file() and (worktree / ".next/cache").is_dir()
+
+
+DART_PLUGIN_DAYS = 7
+CACHE_PRUNE_STAMP = "cache-pruned"
+
+
+def _prune_uv_dir(cache_dir: Path, explicit: bool) -> None:
+    if not cache_dir.is_dir() or shutil.which("uv") is None:
+        return
+    with (cache_dir / ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            note(f"skipped uv cache prune ({cache_dir}): cache in use")
+            return
+    arguments = ("--cache-dir", str(cache_dir)) if explicit else ()
+    done = tidy_run(cache_dir, 120, "uv", "cache", "prune", *arguments)
+    if done.returncode == 0:
+        note(f"pruned uv cache {cache_dir}")
+
+
+def _entry_stale(entry: Path, cutoff: float) -> bool:
+    try:
+        if entry.stat().st_mtime > cutoff:
+            return False
+        with os.scandir(entry) as children:
+            for child in children:
+                if child.stat(follow_symlinks=False).st_mtime > cutoff:
+                    return False
+                if child.is_dir(follow_symlinks=False):
+                    with os.scandir(child.path) as nested:
+                        if any(
+                            item.stat(follow_symlinks=False).st_mtime > cutoff
+                            for item in nested
+                        ):
+                            return False
+        return True
+    except OSError:
+        return False
+
+
+def _prune_dart_plugins(home: Path, opened: set[str] | None, now: float) -> None:
+    plugins = home / ".dartServer/.plugin_manager"
+    if opened is None or plugins.is_symlink() or not plugins.is_dir():
+        return
+    cutoff = now - DART_PLUGIN_DAYS * 86400
+    for entry in plugins.iterdir():
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        if inside(entry, opened) or not _entry_stale(entry, cutoff):
+            continue
+        shutil.rmtree(entry, ignore_errors=True)
+        note(f"removed stale dart plugin cache {entry}")
+
+
+def prune_shared_caches(
+    shared: Path | None = None,
+    home: Path | None = None,
+    opened: set[str] | None = None,
+) -> None:
+    """At most once a day, prune unlocked uv caches and stale Dart analyzer plugin caches."""
+    from tool_setup import shared_tool_folder
+
+    root = shared_tool_folder() if shared is None else shared
+    user_home = Path.home() if home is None else home
+    stamp = root / CACHE_PRUNE_STAMP
+    with suppress(OSError):
+        if stamp.is_file() and not idle(stamp.stat().st_mtime):
+            return
+    with suppress(OSError):
+        root.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(f"{time.time()}\n")
+    with suppress(*ITEM_ERRORS):
+        _prune_uv_dir(root / "uv-cache", True)
+    with suppress(*ITEM_ERRORS):
+        if shutil.which("uv") is not None:
+            found = tidy_run(user_home, 30, "uv", "cache", "dir")
+            default = Path(found.stdout.strip()) if found.returncode == 0 else None
+            if default is not None and not same_place(default, root / "uv-cache"):
+                _prune_uv_dir(default, False)
+    with suppress(*ITEM_ERRORS):
+        _prune_dart_plugins(
+            user_home, open_paths() if opened is None else opened, time.time()
+        )
 
 
 def quiet_folders(target: Path) -> bool:
@@ -331,3 +478,58 @@ def scratch_git(
         *arguments,
         env=env,
     )
+
+
+OWNER_LOCK = "owner.lock"
+
+
+def ended(copy: Path) -> bool:
+    """A copy with no lock file is still starting, so only a free lock means the owner ended."""
+    try:
+        descriptor = os.open(copy / OWNER_LOCK, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(descriptor)
+    return True
+
+
+def locked(copy: Path) -> bool:
+    """A new-format copy whose owner still holds its lock; a copy with no lock file is legacy or starting."""
+    return (copy / OWNER_LOCK).exists() and not ended(copy)
+
+
+def push_copies(root: Path) -> Path:
+    """One push-copy folder for each account, because a shared temp root lets the first account's folder lock out the rest."""
+    return root / f"hard-eng-pushes-{os.getuid()}"
+
+
+def copies_folder(root: Path, environment: dict[str, str]) -> Path:
+    """The folder for a new copy, after removing the copies whose owner ended."""
+    from tool_setup import temporary_root
+
+    folder = push_copies(temporary_root())
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    gone = [copy for copy in folder.iterdir() if ended(copy)]
+    for copy in gone:
+        shutil.rmtree(copy, ignore_errors=True)
+    if gone:
+        subprocess.run(
+            ["git", "worktree", "prune"],
+            cwd=root,
+            env=environment,
+            capture_output=True,
+            check=False,
+        )
+    return folder
+
+
+@contextmanager
+def owned(copy: Path) -> Generator[None]:
+    with (copy / OWNER_LOCK).open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield

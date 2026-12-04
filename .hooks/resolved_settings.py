@@ -1,15 +1,17 @@
 """Judge the settings that Ruff, Fallow and Dart Decimate print for each gate, so no spelling of a setting can hide a narrowed rule set."""
 
+import shutil
 import subprocess
+import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
 from command_words import direct, launch
-from dart_boundaries import nested_package_patterns
 from decimate_resolved import decimate_hits, option_hits, scanned_folder
 from decimate_resolved import default_config as decimate_defaults
+from dependency_graph import nested_package_patterns
 from fallow_report import (
     named_config,
     native_fallow_command,
@@ -18,6 +20,7 @@ from fallow_report import (
 )
 from fallow_resolved import default_config, fallow_hits
 from gate_config import Gate, Group
+from project_files import keep
 from project_setup import package_script_invocation
 from ruff_settings import option_words
 from ruff_table import ruff_hits
@@ -29,7 +32,7 @@ from scope_check import (
     refusal,
     requires_python_of,
 )
-from tool_setup import managed_command
+from tool_setup import command_uv_env, managed_command
 
 
 def printed(
@@ -38,6 +41,7 @@ def printed(
     done = subprocess.run(
         [*prefix, "check", "--show-settings", *arguments],
         cwd=directory,
+        env=command_uv_env(prefix),
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -57,6 +61,7 @@ def shown(
     done = subprocess.run(
         [*prefix, "check", "--show-files", *arguments],
         cwd=directory,
+        env=command_uv_env(prefix),
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -75,6 +80,35 @@ def shown(
 
 
 Task = Callable[[], list[str]]
+
+
+_DEFAULTS_LOCK = threading.Lock()
+
+
+def _binary_cache_key(tool: str) -> tuple[str, ...] | None:
+    found = shutil.which(tool)
+    if not found:
+        return None
+    try:
+        resolved = Path(found).resolve()
+        return (
+            "resolved_defaults",
+            tool,
+            str(resolved),
+            str(resolved.stat().st_mtime_ns),
+        )
+    except OSError:
+        return None
+
+
+def _cached_defaults(
+    tool: str, loader: Callable[[float], dict[str, object]], timeout: float
+) -> dict[str, object]:
+    key = _binary_cache_key(tool)
+    if key is None:
+        return loader(timeout)
+    with _DEFAULTS_LOCK:
+        return keep("freshness", key, lambda: loader(timeout))
 
 
 class Defaults:
@@ -102,12 +136,16 @@ class Defaults:
 
     def decimate(self) -> Future[dict[str, object]]:
         if self.decimate_run is None:
-            self.decimate_run = self.pool.submit(decimate_defaults, self.timeout)
+            self.decimate_run = self.pool.submit(
+                _cached_defaults, "dart-decimate", decimate_defaults, self.timeout
+            )
         return self.decimate_run
 
     def fallow(self) -> Future[dict[str, object]]:
         if self.fallow_run is None:
-            self.fallow_run = self.pool.submit(default_config, self.timeout)
+            self.fallow_run = self.pool.submit(
+                _cached_defaults, "fallow", default_config, self.timeout
+            )
         return self.fallow_run
 
 
@@ -397,9 +435,11 @@ def validate_resolved(
     timeout: float,
     every: list[Group] | None = None,
     only: Gate | None = None,
+    defer_gate_judges: bool = False,
 ) -> None:
     """Run in the full check after the tools are installed; the Stop hook never runs it. `groups` are judged, `every` names all groups, so a parent knows its children."""
     every = groups if every is None else every
+    defer = defer_gate_judges and only is None
     with ThreadPoolExecutor(max_workers=8) as pool:
         defaults = Defaults(pool, root, timeout)
         tasks = [
@@ -409,8 +449,16 @@ def validate_resolved(
             if only is None or gate is only
             for task in (
                 *ruff_tasks((root, every, group, gate), defaults, timeout),
-                *fallow_tasks((root, every, group, gate), defaults, timeout),
-                *decimate_tasks((root, every, group, gate), defaults, timeout),
+                *(
+                    ()
+                    if defer
+                    else fallow_tasks((root, every, group, gate), defaults, timeout)
+                ),
+                *(
+                    ()
+                    if defer
+                    else decimate_tasks((root, every, group, gate), defaults, timeout)
+                ),
             )
         ]
         refused = [hit for found in pool.map(run_task, tasks) for hit in found]
@@ -424,12 +472,16 @@ def validate_resolved(
 def judge_before_run(
     root: Path, group: Group, gate: Gate, groups: list[Group] | None, timeout: float
 ) -> None:
-    """Judge the Fallow settings again right before Fallow starts, so a script that ran earlier in the check cannot change them after the first judge."""
+    """Judge Fallow and Dart Decimate settings right before the gate starts, so a script that ran earlier in the check cannot change them."""
     try:
         judged = direct(gate["command"], root / group["path"])
     except ValueError:
         judged = None
     scanner = scan_command(root / group["path"], gate)
     scan = group.get("language") == "dart" and gate.get("role") in SCAN_ROLES
-    if (judged and judged[0] == "fallow") or scan or scanner[:1] == ["dart-decimate"]:
+    if (
+        (judged and native_fallow_command(judged) is not None)
+        or scan
+        or scanner[:1] == ["dart-decimate"]
+    ):
         validate_resolved(root, [group], timeout, groups, gate)

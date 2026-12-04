@@ -218,16 +218,16 @@ def gh_problem(arguments: list[str], later: list[str]) -> str | None:
     return None
 
 
-def effective_command(segment: list[str]) -> tuple[str, list[str]]:
+def effective_command(segment: list[str], tool: str = "gh") -> tuple[str, list[str]]:
     rest = list(segment)
     while rest and (rest[0] in KEYWORDS or ASSIGNMENT.match(rest[0])):
         rest.pop(0)
     if not rest:
         return "", []
     name = rest[0].rsplit("/", 1)[-1]
-    for index, word in enumerate(rest[1:] if name != "gh" else [], 1):
+    for index, word in enumerate(rest[1:] if name != tool else [], 1):
         base = word.rsplit("/", 1)[-1]
-        if base == "gh" or (
+        if base == tool or (
             name in WRAPPERS
             and (base in SHELLS or base.rstrip("0123456789.") in INTERPRETERS)
         ):

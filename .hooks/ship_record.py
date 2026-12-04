@@ -65,9 +65,25 @@ def _carries_own_work(root: Path, pull: Pull, tip: str, base_tip: str) -> bool:
     return done.returncode != 0 or bool(done.stdout.strip())
 
 
-def is_join(root: Path, pull: Pull, default: str) -> bool:
-    """The head holds the default branch's tip, which the base lacks, and adds no work of its own; local refs, so fetch first."""
-    tip, base_tip = _remote_tip(root, default), _remote_tip(root, pull.base_ref)
+def base_before_merge(root: Path, head_sha: str, merge_sha: str | None) -> str | None:
+    """The base tip that a merged pull request joined: the first parent of its merge commit, when the head is the second parent."""
+    if not merge_sha:
+        return None
+    done = subprocess.run(
+        ["git", "rev-list", "--parents", "-n", "1", merge_sha],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    parents = done.stdout.split()[1:]
+    return parents[0] if len(parents) == 2 and parents[1] == head_sha else None
+
+
+def is_join(root: Path, pull: Pull, default: str, before: str | None = None) -> bool:
+    """The head holds the default branch's tip, which the base lacks, and adds no work of its own; `before` is the base tip before a merge; local refs, so fetch first."""
+    tip = _remote_tip(root, default)
+    base_tip = before or _remote_tip(root, pull.base_ref)
     return (
         tip is not None
         and base_tip is not None
@@ -77,8 +93,8 @@ def is_join(root: Path, pull: Pull, default: str) -> bool:
     )
 
 
-def route(root: Path, pull: Pull, base: str) -> str | None:
-    """release, hotfix or join when the pull request moves work between the base and the default branch; else None."""
+def route(root: Path, pull: Pull, base: str, before: str | None = None) -> str | None:
+    """release, hotfix or join when the pull request moves work between the base and the default branch; else None. After a merge, `before` is the base tip that it joined."""
     default = pull.default_branch
     if is_release(pull, base) and default in (None, pull.base_ref):
         return "release"
@@ -86,7 +102,7 @@ def route(root: Path, pull: Pull, base: str) -> str | None:
         return None
     if pull.base_ref == default and pull.head_ref.startswith("hotfix/"):
         return "hotfix"
-    if pull.base_ref == base and is_join(root, pull, default):
+    if pull.base_ref == base and is_join(root, pull, default, before):
         return "join"
     return None
 
@@ -115,7 +131,13 @@ def merge_method(root: Path, repository: str, pull: Pull, base: str) -> str:
     return "rebase"
 
 
-def record_ship(root: Path, number: int, head: str, method: str) -> None:
+def record_ship(
+    root: Path,
+    number: int,
+    head: str,
+    method: str,
+    delivery_target: str | None = None,
+) -> None:
     """Write the record `ship ready` leaves for the merge hook: head, time, result and method."""
     path = subprocess.run(
         ["git", "rev-parse", "--git-path", "hard-eng/ship"],
@@ -126,23 +148,24 @@ def record_ship(root: Path, number: int, head: str, method: str) -> None:
     ).stdout.strip()
     folder = root / path
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{number}.json").write_text(
-        json.dumps(
-            {
-                "head": head,
-                "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "result": "passed",
-                "method": method,
-            }
-        )
-    )
+    payload: dict[str, object] = {
+        "head": head,
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "result": "passed",
+        "method": method,
+    }
+    if delivery_target is not None:
+        payload["delivery_target"] = delivery_target
+    (folder / f"{number}.json").write_text(json.dumps(payload))
 
 
-def ship_method(
-    root: Path, repository: str, pull: Pull, base: str, stage: str, number: int
-) -> str:
-    """The merge method for this pull request; the `ready` stage also records it for the merge hook."""
-    method = merge_method(root, repository, pull, base)
-    if stage == "ready":
-        record_ship(root, number, pull.head_sha, method)
-    return method
+def forget_ship(root: Path, number: int) -> None:
+    """Remove the record of an earlier `ship ready` before the review check can refuse this head."""
+    path = subprocess.run(
+        ["git", "rev-parse", "--git-path", "hard-eng/ship"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    (root / path / f"{number}.json").unlink(missing_ok=True)

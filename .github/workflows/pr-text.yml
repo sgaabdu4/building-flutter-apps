@@ -29,6 +29,9 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
+          if python3 -I -c 'import json, sys; from pathlib import Path; sys.path.insert(0, ".hooks"); from agent_hooks import without_attribution_footer as clean; body = (json.loads(Path(sys.argv[1]).read_text()).get("pull_request") or {}).get("body") or ""; sys.exit(0 if clean(body) == body else 1)' "$GITHUB_EVENT_PATH"; then
+            exit 0
+          fi
           gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
           python3 -I -c 'import sys; sys.path.insert(0, ".hooks"); from agent_hooks import without_attribution_footer as clean; sys.stdout.write(clean(sys.stdin.read()))' < "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/clean.md"
           if ! cmp -s "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/clean.md"; then
@@ -40,7 +43,7 @@ jobs:
     timeout-minutes: 2
     concurrency:
       group: pr-text-check-${{ github.event.pull_request.number }}
-      cancel-in-progress: false
+      cancel-in-progress: true
     permissions:
       contents: read # Read the PR text rules from .hooks.
       pull-requests: read # Read the PR text and the files that the PR changes.

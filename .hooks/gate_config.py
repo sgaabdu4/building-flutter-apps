@@ -26,6 +26,7 @@ from project_files import (
     parse_project_text,
     read_project_file,
     refuse_ignored_locks,
+    sized_source,
 )
 
 type JsonValue = (
@@ -66,6 +67,7 @@ Gate = TypedDict(
         "command": list[str],
         "role": NotRequired[str],
         "parallel": NotRequired[bool],
+        "writes": NotRequired[bool],
         "report": NotRequired[Report],
         "holds": NotRequired[list[JsonObject]],
         "shards": NotRequired[int],
@@ -102,25 +104,33 @@ LANGUAGES = {
     "pyproject.toml": "python",
     "package.json": "javascript",
     "pubspec.yaml": "dart",
+    "deno.json": "deno",
+    "deno.jsonc": "deno",
 }
 LOCKFILES = {
     "python": ("uv.lock", "poetry.lock"),
     "javascript": ("bun.lock",),
     "dart": ("pubspec.lock",),
+    "deno": ("deno.lock",),
 }
 
 
 def package_manifests(root: Path, files: list[Path]) -> set[tuple[str, str]]:
+    from deno_setup import filter_deno_manifests
+
     candidates = [path for path in files if path.name in LANGUAGES]
     generated = generated_sources(
         root, [str(path.relative_to(root)) for path in candidates]
     )
-    manifests = [
-        path
-        for path in candidates
-        if ".agents" not in path.relative_to(root).parts
-        and str(path.relative_to(root)) not in generated
-    ]
+    manifests = filter_deno_manifests(
+        [
+            path
+            for path in candidates
+            if ".agents" not in path.relative_to(root).parts
+            and str(path.relative_to(root)) not in generated
+        ],
+        root,
+    )
     return {
         (str(path.parent.relative_to(root)), LANGUAGES[path.name])
         for path in manifests
@@ -133,6 +143,11 @@ def fixture_manifest(root: Path, manifest: Path, manifests: list[Path]) -> bool:
     from project_setup import workspace_matches, workspace_members
 
     directory, language = manifest.parent, LANGUAGES[manifest.name]
+    matcher = workspace_matches
+    if language == "deno":
+        from deno_setup import deno_workspace_matches
+
+        matcher = deno_workspace_matches
     return (
         nonproduction_source(manifest.relative_to(root))
         and not any((directory / name).exists() for name in LOCKFILES[language])
@@ -140,7 +155,7 @@ def fixture_manifest(root: Path, manifest: Path, manifests: list[Path]) -> bool:
             owner != manifest
             and owner.name == manifest.name
             and directory.is_relative_to(owner.parent)
-            and workspace_matches(
+            and matcher(
                 str(directory.relative_to(owner.parent)),
                 workspace_members(owner.parent, language),
             )
@@ -160,9 +175,17 @@ def regular_file(path: Path) -> bool:
         return False
 
 
+def regular_files(
+    root: Path, names: list[str] | None = None
+) -> tuple[list[Path], list[str]]:
+    names = listed_names(root) if names is None else names
+    pairs = [(root / name, name) for name in names]
+    kept = [pair for pair in pairs if regular_file(pair[0])]
+    return [path for path, _ in kept], [name for _, name in kept]
+
+
 def repository_files(root: Path, names: list[str] | None = None) -> list[Path]:
-    paths = [root / name for name in (listed_names(root) if names is None else names)]
-    return [path for path in paths if regular_file(path)]
+    return regular_files(root, names)[0]
 
 
 TEST_FOLDERS = frozenset(
@@ -202,27 +225,18 @@ def dart_test_support(path: str, language: str | None, packages: list[Group]) ->
 
 
 def validate_file_sizes(
-    root: Path, exceptions: dict[str, dict[str, str]], listed: list[Path] | None = None
+    root: Path,
+    exceptions: dict[str, dict[str, str]],
+    listed: tuple[list[Path], list[str]] | None = None,
 ) -> None:
     if not isinstance(exceptions, dict):
         raise TypeError("File-size exceptions must be an object")
-    extensions = {
-        ".py",
-        ".js",
-        ".jsx",
-        ".ts",
-        ".tsx",
-        ".mjs",
-        ".cjs",
-        ".mts",
-        ".cts",
-        ".dart",
-        ".sh",
-        ".bash",
-    }
-    listing = listed or repository_files(root)
-    files = [path for path in listing if path.suffix in extensions]
-    names = [str(path.relative_to(root)) for path in files]
+    sized = [
+        (path, name)
+        for path, name in zip(*(listed or regular_files(root)))
+        if sized_source(name)
+    ]
+    names = [name for _, name in sized]
     for name, justification in exceptions.items():
         if (
             name not in names
@@ -237,7 +251,7 @@ def validate_file_sizes(
             )
     generated = generated_sources(root, names)
     failures = []
-    for path, name in zip(files, names):
+    for path, name in sized:
         if name in generated or name in exceptions:
             continue
         lines = len(path.read_bytes().splitlines())
@@ -253,6 +267,8 @@ def validate_file_sizes(
 
 
 def validate_shards(gate: Gate) -> None:
+    if type(gate.get("writes", False)) is not bool:
+        raise ValueError("writes must be true or false")
     count = gate.get("shards", 2)
     if "shards" in gate and not (
         gate.get("role") == "tests" and type(count) is int and 2 <= count <= 16
@@ -260,7 +276,14 @@ def validate_shards(gate: Gate) -> None:
         raise ValueError(f"{gate['name']}: shards must be 2 to 16 on a tests gate")
 
 
-def validate_gate(gate: Gate, directory: Path, report_paths: set[Path]) -> None:
+def validate_gate(
+    gate: Gate,
+    directory: Path,
+    report_paths: set[Path],
+    language: str | None = None,
+    *,
+    check_excludes: bool = True,
+) -> None:
     if (
         not isinstance(gate, dict)
         or not isinstance(gate.get("name"), str)
@@ -296,24 +319,25 @@ def validate_gate(gate: Gate, directory: Path, report_paths: set[Path]) -> None:
         raise ValueError(
             f"{gate['name']}: put the executable in command; separate tool fields are unsupported"
         )
+    from command_words import direct
+    from deno_setup import validate_deno_command
     from freshness import validate_gate_holds
+    from gitleaks_scan import validate_config_variables, validate_current_files_gate
+    from python_dead_code import validate_dead_code_command
+    from ruff_settings import validate_ruff_command
+    from rust_settings import validate_rust_command
 
     validate_gate_holds(gate)
-    from gitleaks_scan import validate_current_files_gate
-
     validate_current_files_gate(gate.get("role"), command)
-    from command_words import direct
-    from gitleaks_scan import validate_config_variables
-
     validate_config_variables(command)
     found = direct(command, directory)
     parts = [found] if found else []
-    from ruff_settings import validate_ruff_command
-
     validate_ruff_command(parts, directory, gate.get("role"))
-    from rust_settings import validate_rust_command
-
     validate_rust_command(parts)
+    validate_deno_command(command, gate.get("role"), directory, language)
+    validate_dead_code_command(
+        command, directory, gate.get("role"), check_excludes=check_excludes
+    )
     validate_named_output(gate, command, directory, report)
 
 
@@ -438,7 +462,7 @@ def runs_checks(root: Path, base: str, name: str) -> bool:
         (".hooks/", ".agents/skills/he/")
     ):
         return True
-    if not name.startswith(".github/"):
+    if not name.startswith((".github/", ".gitlab/")) and name != ".gitlab-ci.yml":
         return False
     blob = f"{base}:{name}"
     text = subprocess.run(
@@ -489,6 +513,22 @@ def packages_for(
     return selected
 
 
+def shared_for(root: Path, shared: Group, names: set[str]) -> Group:
+    """No package reads the change: documentation keeps the secret scan alone; any other file runs every shared check."""
+    from plans import is_documentation, is_plan_capture, plan_folders
+
+    folders = plan_folders(root)
+    if all(
+        is_documentation(Path(name))
+        or is_plan_capture(name, folders)
+        or is_workflow(name)
+        for name in names
+    ):
+        return shared_only(shared, names)
+    print("No package reads this change; running the shared checks.")
+    return shared
+
+
 def affected_groups(
     root: Path,
     groups: list[Group],
@@ -513,7 +553,7 @@ def affected_groups(
         print("Checking every package: " + selected)
         return groups
     if not selected:
-        return [shared_only(groups[-1], names)]
+        return [shared_for(root, groups[-1], names)]
     if not dependents:
         print("Pre-push leaves dependents of changed packages to CI.")
         selected = cycle_members(packages, by_path, selected)
@@ -597,6 +637,8 @@ def validate_performance(group: Group) -> None:
         if gate.get("report", {}).get("type") not in {
             "performance-junit",
             "performance-dart",
+            "performance-xcode",
+            "performance-budget",
             "lighthouse-ci",
         }:
             raise ValueError("Performance suite requires a supported native report")
@@ -639,6 +681,14 @@ def validate_group(root: Path, group: Group, report_paths: set[Path]) -> int:
         },
         "dart": {"format", "types", "tests", "dead-code-duplicates", "boundaries"},
         "swift": {"format-lint", "tests", "duplicates"},
+        "deno": {
+            "format",
+            "lint",
+            "types",
+            "typing-style",
+            "tests",
+            "duplicates",
+        },
     }.get(group.get("language", ""), set())
     roles = {gate.get("role", "") for gate in group["checks"] if isinstance(gate, dict)}
     if group.get("language") == "dart" and any(
@@ -659,7 +709,7 @@ def validate_group(root: Path, group: Group, report_paths: set[Path]) -> int:
     for index, gate in enumerate(group["checks"]):
         command = scripts[index] if scripts else gate["command"]
         require_role_tool(group.get("language", ""), gate, command)
-        validate_gate(gate, directory, report_paths)
+        validate_gate(gate, directory, report_paths, group.get("language"))
     validate_performance(group)
     return len(group["checks"])
 
@@ -725,41 +775,72 @@ def validate_required_checks(
     config: GateConfig,
     listed: list[Path] | None = None,
     starting: bool = False,
+    relative: list[str] | None = None,
 ) -> None:
     files = listed or repository_files(root)
     manifests = package_manifests(root, files)
     validate_manifest_groups(root, config, manifests)
     from coverage_sources import require_listed_sources
+    from dependency_graph import require_shared_roles
     from swift_setup import require_swift_groups
-    from tool_setup import require_shared_roles
 
-    require_swift_groups(root, config, files)
+    require_swift_groups(root, config, files, relative if listed else None)
     # Session start keeps its speed: `check` alone judges what this round added.
     require_listed_sources(root, config["packages"], files, python_only=starting)
     basic = not config["packages"] and not manifests
     if basic and starting:
         return
     shared_roles = require_shared_roles(root, config, files, secrets=not basic)
-    if basic:
-        return
-    workspace_languages = dict(manifests)
+    packages, langs = config["packages"], dict(manifests)
     by_directory = {
         (
-            (root / group["path"]).resolve(),
-            group.get("language")
-            or workspace_languages.get(str(Path(group["path"])), ""),
-        ): group
-        for group in config["packages"]
+            (root / g["path"]).resolve(),
+            g.get("language") or langs.get(str(Path(g["path"])), ""),
+        ): g
+        for g in packages
     }
-    for group in config["packages"]:
+    deno_roles = {
+        g.get("role", "")
+        for g in config["shared"]
+        if isinstance(g, dict)
+        and isinstance(cmd := g.get("command"), list)
+        and cmd[:1] == ["deno"]
+    }
+    for group in packages:
         validate_package_services(
-            root,
-            group,
-            by_directory,
-            workspace_languages,
-            shared_roles,
-            config["packages"],
+            root, group, by_directory, langs, shared_roles, packages, deno_roles
         )
+    if not starting:
+        from gate_hygiene import validate_gate_hygiene
+
+        validate_gate_hygiene(root, config, manifests)
+
+
+def _inherited_workspace_roles(
+    directory: Path,
+    language: str,
+    by_directory: dict[tuple[Path, str], Group],
+    shared_roles: set[str],
+) -> set[str]:
+    from project_setup import workspace_matches, workspace_members
+    from swift_setup import parent_roles
+
+    inherited = set(shared_roles)
+    if language == "deno":
+        from deno_setup import deno_workspace_matches
+
+        matcher = deno_workspace_matches
+    else:
+        matcher = workspace_matches
+    for owner in directory.parents:
+        parent = by_directory.get((owner, language))
+        if parent is not None and matcher(
+            str(directory.relative_to(owner)), workspace_members(owner, language)
+        ):
+            inherited.update(gate.get("role", "") for gate in parent["checks"])
+    if language == "swift":
+        inherited |= parent_roles(directory, by_directory)
+    return inherited
 
 
 def validate_package_services(
@@ -769,26 +850,24 @@ def validate_package_services(
     manifests: dict[str, str],
     shared_roles: set[str],
     package_groups: list[Group] | None = None,
+    deno_shared_roles: set[str] | None = None,
 ) -> None:
-    from project_setup import (
-        dependency_command,
-        workspace_matches,
-        workspace_members,
-    )
-    from swift_setup import parent_roles
+    from project_setup import dependency_command
 
     directory = (root / group["path"]).resolve()
     language = group.get("language") or manifests.get(str(Path(group["path"])), "")
     roles = {gate.get("role", "") for gate in group["checks"]}
-    inherited = set(shared_roles)
-    for owner in directory.parents:
-        parent = by_directory.get((owner, language))
-        if parent is not None and workspace_matches(
-            str(directory.relative_to(owner)), workspace_members(owner, language)
-        ):
-            inherited.update(gate.get("role", "") for gate in parent["checks"])
-    if language == "swift":
-        inherited |= parent_roles(directory, by_directory)
+    if language == "deno":
+        effective_shared = (
+            deno_shared_roles
+            if deno_shared_roles is not None and Path(group["path"]) == Path(".")
+            else set()
+        )
+    else:
+        effective_shared = shared_roles
+    inherited = _inherited_workspace_roles(
+        directory, language, by_directory, effective_shared
+    )
     required = {"lockfiles", "vulnerabilities"}
     if language in LANGUAGES.values():
         required.add("freshness")
@@ -875,12 +954,10 @@ def load_groups(
 
         load_checked_policy(root, config, workflow_checked)
     raw = listed_names(root)
-    listed = repository_files(root, raw)
-    start = len(str(root)) + 1
-    names = [str(path)[start:] for path in listed]
+    listed, names = regular_files(root, raw)
     LISTED[root] = frozenset(raw), generated_sources(root, names)
     try:
-        return checked_groups(root, config, listed, base, dependents, starting)
+        return checked_groups(root, config, listed, base, dependents, starting, names)
     finally:
         del LISTED[root]
 
@@ -892,8 +969,9 @@ def checked_groups(
     base: str | None,
     dependents: bool,
     starting: bool,
+    names: list[str],
 ) -> list[Group]:
-    validate_file_sizes(root, config.get("file_size_exceptions", {}), listed)
+    validate_file_sizes(root, config.get("file_size_exceptions", {}), (listed, names))
     groups: list[Group] = [
         *config["packages"],
         {"path": ".", "checks": config["shared"]},
@@ -905,7 +983,7 @@ def checked_groups(
     )
     if not count:
         raise ValueError("No checks configured; verification cannot pass")
-    validate_required_checks(root, config, listed, starting)
+    validate_required_checks(root, config, listed, starting, names)
     from gitleaks_scan import new_commits_command
 
     for gate in config["shared"]:

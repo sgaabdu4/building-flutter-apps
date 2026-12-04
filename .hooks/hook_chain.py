@@ -115,7 +115,7 @@ def keeps_copy(hook: Path) -> bool:
 
 def is_own(root: Path, hook: Path) -> bool:
     if hook.is_symlink():
-        return hook.resolve() == root / ".hooks/hard-eng.py"
+        return hook.resolve() == root.resolve() / ".hooks/hard-eng.py"
     return hook.is_file() and hook.read_text(errors="replace") in LAUNCHERS
 
 
