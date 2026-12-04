@@ -1,4 +1,0 @@
-interface:
-  display_name: "Writing Great Skills"
-  short_description: "Write terse, routed skills and rule files"
-  default_prompt: "Use $writing-great-skills to author or review a terse, correctly routed agent skill or project rule file."
