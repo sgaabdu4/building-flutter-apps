@@ -72,17 +72,10 @@ analyzer:
 ```
 
 Do not use a glob such as `**/app_localizations*.dart` and do not add an ignore
-comment. In a project with Hard Eng installed the exclusion is accepted only for
-that one file and only when it is marked generated, so add this line to
-`.gitattributes`:
+comment.
 
-```text
-lib/l10n/app_localizations.dart linguist-generated=true
-```
-
-The fixture runs `flutter gen-l10n`, Hard Eng's check of the analyzer
-exclusions and `dart analyze --fatal-infos` on 3.47.9 and 3.50.0, and requires
-Hard Eng to refuse the old glob.
+The fixture runs `flutter gen-l10n` and `dart analyze --fatal-infos` on 3.47.9
+and 3.50.0.
 
 ## App Wiring
 

@@ -502,7 +502,7 @@ def main():
     parser.add_argument("--eval-set", required=True, help="Path to routing-eval.json")
     parser.add_argument("--skill-path", required=True, help="Path to skill directory containing SKILL.md")
     parser.add_argument("--workspace-root", default=None,
-                        help="cwd for claude -p (must have .claude/); default: nearest parent with .claude/")
+                        help="cwd for claude -p; default: nearest parent with .claude/, else the current directory")
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--timeout", type=int, default=240, help="Per-case timeout in seconds")
     parser.add_argument("--limit", type=int, default=None,

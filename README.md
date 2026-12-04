@@ -105,7 +105,7 @@ layout:
 | Area | What gets enforced |
 |---|---|
 | Analyzer setup | Flutter/Riverpod packages keep `analysis_options.yaml`, strict analyzer flags, generated-file exclusions, and both `flutter_skill_lints` and `riverpod_lint`; pure-Dart CLI packages use their native Dart analysis profile. |
-| Code health | The project owns its full zero-finding Dart Decimate check: Hard Eng uses its installed runner; a standalone project uses its established command or a direct native scan. |
+| Code health | The project owns its full zero-finding Dart Decimate check: it uses its established command or a direct native scan. |
 | Git push | Existing project-owned hooks and checks can block pushes. This skill preserves their owner and does not replace them. |
 | Riverpod | Generated providers only, no legacy provider constructors, no `ref.watch` in notifier methods, no provider-derived caches in `ConsumerState`, and no standalone event/signal providers. |
 | Async lifecycle | `ref.mounted` / `context.mounted` guards after awaits, safe `finally` handling, cancelled subscriptions/timers/controllers, and stale async write protection. |
@@ -206,12 +206,11 @@ Notes:
   diagnostic and one `riverpod_lint` diagnostic can fire.
 - Pure-Dart CLI packages use their native Dart analysis profile instead of this
   Flutter/Riverpod template.
-- An installed Hard Eng project runs `python3 .hooks/hard-eng.py check` for its
-  configured native checks. A standalone project without an established Dart
-  Decimate check runs `pnpm dlx --config.ignore-scripts=false
-  --allow-build=dart-decimate dart-decimate@latest check . --threshold 0
-  --format json` from its Git root. Do not add a wrapper, dependency, or global
-  coordinator for this skill, or replace an existing hook or `core.hooksPath`.
+- A project without an established Dart Decimate check runs `pnpm dlx
+  --config.ignore-scripts=false --allow-build=dart-decimate
+  dart-decimate@latest check . --threshold 0 --format json` from its Git root.
+  Do not add a wrapper, dependency, or global coordinator for this skill, or
+  replace an existing hook or `core.hooksPath`.
 
 ## What's Included
 

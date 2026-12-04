@@ -25,7 +25,7 @@
 
 ## Run
 
-- Live runners = headless `claude -p`; need the Claude CLI on `PATH` and a repo root containing `.claude/`.
+- Live runners = headless `claude -p`; need the Claude CLI on `PATH`; they write temporary commands to `.claude/commands/` in the workspace root (gitignored).
 - Results = JSON on stdout; `--verbose` = per-case summary on stderr.
 - `--model` optional; omit = CLI default.
 
