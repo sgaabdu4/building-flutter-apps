@@ -8,8 +8,6 @@ on:
 
 permissions:
   contents: read
-  checks: read # Verify the upstream scaffold release.
-  pull-requests: read # Find the merged PR whose passed checks cover a base-branch push.
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -29,26 +27,11 @@ jobs:
     name: Repository checks
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      MISE_FETCH_REMOTE_VERSIONS_CACHE: 0s
-      MISE_PREFER_OFFLINE: 'false'
-      MISE_USE_VERSIONS_HOST: 'false'
-      MISE_MINIMUM_RELEASE_AGE: 0s
     steps:
       - name: Check out exact tree
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-
-      - name: Use the shared native tool cache
-        run: |
-          {
-            echo "MISE_DATA_DIR=${MISE_DATA_DIR:-$RUNNER_TEMP/hard-eng-tools/mise/data}"
-            echo "MISE_CACHE_DIR=${MISE_CACHE_DIR:-$RUNNER_TEMP/hard-eng-tools/mise/cache}"
-            echo "MISE_STATE_DIR=${MISE_STATE_DIR:-$RUNNER_TEMP/hard-eng-tools/mise/state}"
-            echo "BUN_INSTALL_CACHE_DIR=${BUN_INSTALL_CACHE_DIR:-$RUNNER_TEMP/hard-eng-tools/bun/cache}"
-          } >> "$GITHUB_ENV"
 
       - name: Provide ripgrep with PCRE2
         run: |
@@ -65,18 +48,29 @@ jobs:
           ruby --version
           pwsh --version
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: latest
+      - name: Skill routing
+        run: python3 tool/check_skill_routing.py
 
-      - name: Verify repository with Hard Eng
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          bun x --package="@jdxcode/mise-linux-${RUNNER_ARCH,,}@latest" mise --no-config install uv@latest &&
-          bun x --package="@jdxcode/mise-linux-${RUNNER_ARCH,,}@latest" mise --no-config exec uv@latest -- uv run --no-project --with pyyaml python .hooks/hard-eng.py check --base "$BASE_SHA"
+      - name: Windows installer assets
+        run: python3 tool/check_windows_installer_assets.py
+
+      - name: Windows installer inputs
+        run: python3 tool/check_windows_installer_inputs.py
+
+      - name: Drift checker fixtures
+        run: bash tool/check_drift_test.sh
+
+      - name: Drift check
+        run: bash tool/check_drift.sh
+
+      - name: Markdown examples
+        run: ruby tool/verify_markdown_examples.rb
+
+      - name: Plugin and hook smoke test
+        run: bash tool/smoke_test.sh
+
+      - name: Plain skill content only
+        run: bash tool/check_no_hard_eng.sh
 
   upstream-drift:
     name: Upstream flutter/skills drift
