@@ -1,6 +1,6 @@
 ---
 name: writing-great-skills
-description: Write, revise or review an agent skill (SKILL.md package).
+description: Write, revise or review an agent skill (SKILL.md package) or a project rule file (AGENTS.md, CLAUDE.md).
 ---
 
 # Writing Great Skills
@@ -16,8 +16,10 @@ Load matching routes only; Core always applies.
 flowchart LR
   C[Core] -->|Package / metadata / invocation| P[references/package.md]
   C -->|Observed skill failure| R[references/repair.md]
+  C -->|Project rule file: AGENTS.md, its override, CLAUDE.md| A[references/rule-file.md]
   click P "references/package.md"
   click R "references/repair.md"
+  click A "references/rule-file.md"
 ```
 
 ## Core

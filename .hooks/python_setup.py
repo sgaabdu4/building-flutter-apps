@@ -550,3 +550,31 @@ def osv_identity(package: Mapping[str, object], lockfile: object) -> None:
         "Update the lockfile with its package manager so that it holds a version, "
         "then run the scan again."
     )
+
+
+def entry_point_names(directory: Path) -> list[str]:
+    """Functions the project's console scripts call, which vulture cannot see being used."""
+    try:
+        project = tomllib.loads((directory / "pyproject.toml").read_text())["project"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        return []
+    targets = [
+        target
+        for table in ("scripts", "gui-scripts")
+        for target in project.get(table, {}).values()
+        if isinstance(target, str)
+    ]
+    return sorted(
+        {
+            target.split(":")[-1].split("[")[0].split(".")[-1].strip()
+            for target in targets
+        }
+        - {""}
+    )
+
+
+def with_entry_points(command: list[str], directory: Path) -> list[str]:
+    names = entry_point_names(directory)
+    if command[0] != "vulture" or not names:
+        return command
+    return [*command, "--ignore-names", ",".join(names)]

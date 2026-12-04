@@ -119,11 +119,12 @@ def flutter_apps(root: Path, files: list[Path]) -> list[str]:
 
 
 def swift_projects(
-    root: Path, files: list[Path] | None = None
+    root: Path, files: list[Path] | None = None, names: list[str] | None = None
 ) -> dict[str, SwiftProject]:
     """Platform folders of Flutter apps that hold an Xcode project and authored Swift."""
     files = repository_files(root) if files is None else files
-    names = [str(path.relative_to(root)) for path in files]
+    if names is None:
+        names = [str(path.relative_to(root)) for path in files]
     authored = set(names) - generated_sources(root, names)
     found: dict[str, SwiftProject] = {}
     for app in flutter_apps(root, files):
@@ -251,9 +252,11 @@ def add_swift_groups(root: Path, config: GateConfig) -> None:
         config["packages"].append(group)
 
 
-def require_swift_groups(root: Path, config: GateConfig, files: list[Path]) -> None:
+def require_swift_groups(
+    root: Path, config: GateConfig, files: list[Path], names: list[str] | None = None
+) -> None:
     declared = {str(Path(group["path"])): group for group in config["packages"]}
-    projects = swift_projects(root, files)
+    projects = swift_projects(root, files, names)
     for path, group in declared.items():
         if (
             group.get("language") == "swift"

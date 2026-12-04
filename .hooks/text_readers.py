@@ -52,9 +52,9 @@ class FileBlocks(TypedDict):
 
 
 def tool_folder() -> Path:
-    from tool_setup import shared_tool_folder
+    from tool_setup import persistent_tool_folder
 
-    return shared_tool_folder()
+    return persistent_tool_folder()
 
 
 def install_js(staging: Path) -> None:

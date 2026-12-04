@@ -9,10 +9,11 @@ import urllib.request
 from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Callable
 from contextlib import redirect_stdout, suppress
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
+import https_open
 from gate_config import LANGUAGES, GateConfig, Group, JsonObject
 
 JOB_BOUNDARY = re.compile(r"(?m)^(?=  [A-Za-z0-9_-]+:\n)")
@@ -61,13 +62,50 @@ def add_shard_option(parser: ArgumentParser) -> ArgumentParser:
     return parser
 
 
-def add_walls_command(add_parser: Callable[..., ArgumentParser]) -> None:
+def add_text_commands(add_parser: Callable[..., ArgumentParser]) -> None:
     walls = add_parser(
         "text-walls",
         help="List screen text blocks over the caps, or judge server strings with --stdin",
     )
     walls.add_argument("paths", nargs="*")
     walls.add_argument("--stdin", action="store_true")
+    add_parser(
+        "ui-library", help="Write UI-LIBRARY.md from the ui_library folders"
+    ).add_argument("--write", action="store_true", required=True)
+    pr_text = add_parser("pr-text", help="Run the CI PR text check on a PR or file")
+    pr_text.add_argument("--pr", help="PR URL or number")
+    pr_text.add_argument(
+        "--body-file", help="Check a local PR body file without GitHub"
+    )
+    pr_text.add_argument("--base", help="Git comparison base for --body-file")
+    bloat = add_parser(
+        "bloat-audit",
+        help="List ranked test-only modules, thin wrappers and pass-through review candidates",
+    )
+    bloat.add_argument("paths", nargs="*")
+    bloat.add_argument("--limit", type=int, default=25)
+    bloat.add_argument("--json", action="store_true", dest="as_json")
+    audit = add_parser(
+        "bug-audit",
+        help="Rank surviving bug-fix files that lack property-based tests",
+    )
+    audit.add_argument("--since", help="Only inspect commits after this Git ref")
+    audit.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help="Maximum bug-fix commits to inspect (default: 50)",
+    )
+    audit.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Print machine-readable JSON output",
+    )
+    add_parser(
+        "env-config",
+        help="Check modular per-environment config, secret hygiene, and config owners (HE-ENV-CONFIG)",
+    )
 
 
 def add_scope_options(checks: ArgumentParser) -> None:
@@ -85,6 +123,11 @@ def add_scope_options(checks: ArgumentParser) -> None:
         "--quick",
         action="store_true",
         help="Run only format, lint, types and the file secret scan; the Stop hook uses it",
+    )
+    checks.add_argument(
+        "--static",
+        action="store_true",
+        help="Run only the read-only analyzer checks (complexity, dead code, duplicates, dependencies, React, security) of the changed packages, with no tests",
     )
     checks.add_argument(
         "--commit-secrets",
@@ -145,7 +188,7 @@ def bun_releases() -> list[JsonObject]:
     if token := os.environ.get("GH_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(BUN_RELEASES, headers=headers)
-    with urllib.request.urlopen(request, timeout=10) as response:
+    with https_open.open_https(request, timeout=10) as response:
         releases = json.load(response)
     return [item for item in releases if isinstance(item, dict)]
 
@@ -173,9 +216,9 @@ def bootstrap_bun(
         return pinned
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return None
-    from tool_setup import RELEASE_AGE_SECONDS
+    from freshness import cutoff_moment
 
-    cutoff = datetime.now(UTC) - timedelta(seconds=RELEASE_AGE_SECONDS)
+    cutoff = cutoff_moment()
     try:
         versions = [
             released_bun(release, cutoff) for release in (releases or bun_releases)()
@@ -190,10 +233,15 @@ def bootstrap_bun(
 
 
 def impact_outputs(
-    root: Path, base: str, proven: Callable[[str], bool], languages: LanguageFilter
+    root: Path,
+    base: str,
+    proven: Callable[[str], bool],
+    languages: LanguageFilter,
+    shard: str | None = None,
 ) -> int:
     """Tell CI the runner, the tools and whether Swift is affected, before tools exist."""
     from ci_setup import impact_tools, push_base, require_ci_base
+    from dependency_graph import DOCS_ROLES
     from gate_config import affected_groups, parse_config
 
     require_ci_base(base, root)
@@ -202,7 +250,13 @@ def impact_outputs(
     with redirect_stdout(sys.stderr), suppress(OSError, subprocess.SubprocessError):
         done = proven(base)
     if done:
-        print("docs_only=true\nrunner=" + impact_runner([]) + "\napple=false")
+        if shard is not None and shard.isdecimal():
+            from shards import mark_shard
+
+            mark_shard(root, shard, True)
+        print(
+            "docs_only=true\nproven=true\nrunner=" + impact_runner([]) + "\napple=false"
+        )
         if bun := bootstrap_bun([]):
             print(f"bun={bun}")
         return 0
@@ -214,9 +268,17 @@ def impact_outputs(
     with redirect_stdout(sys.stderr):
         selected = affected_groups(root, groups, base)
         needed = language_groups(selected, languages)
-    docs_only = bool(config["packages"]) and len(selected) == 1
+        if shard is not None:
+            from shards import shard_groups
+
+            needed = shard_groups(needed, shard)
+    docs_only = (
+        bool(config["packages"])
+        and len(selected) == 1
+        and all(gate.get("role") in DOCS_ROLES for gate in selected[0]["checks"])
+    )
     print(f"docs_only={str(docs_only).lower()}")
-    tools = impact_tools(root, needed)
+    tools = impact_tools(root, needed, groups)
     print("tools=" + " ".join(tools))
     print("runner=" + impact_runner(selected))
     print(f"apple={str(has_swift(selected)).lower()}")
@@ -337,7 +399,7 @@ def migrate_swift_runner(config: GateConfig, content: str) -> str:
 
 
 BUN_LATEST = re.compile(
-    r"(?m)^(      - uses: oven-sh/setup-bun@[^\n]*\n        with:\n          bun-version: )latest$"
+    r"(?m)^(      - uses: oven-sh/setup-bun@[^\n]*\n(?:        if: [^\n]*\n)?        with:\n          bun-version: )latest$"
 )
 BUN_VERSION = "${{ steps.impact.outputs.bun || 'latest' }}"
 
@@ -393,7 +455,8 @@ def load_checked_policy(
         )
 
 
-PAIRED_CONDITION = re.compile(r"[\w.\-]+ != 'true'")
+PROVEN_GUARD = "steps.impact.outputs.proven != 'true' && "
+PAIRED_CONDITION = re.compile(r"([\w.\-]+) != 'true'")
 
 
 def workflow_jobs(workflow: object) -> dict[object, object]:
@@ -574,20 +637,47 @@ def step_runs_check(job: object, step: object, scope: str = "") -> bool:
     )
 
 
+def _valid_impact_step(steps: list[object]) -> bool:
+    from workflow_blocking import step_hits
+
+    return any(
+        isinstance(step, dict)
+        and step.get("id") == "impact"
+        and ".hooks/hard-eng.py impact " in str(step.get("run", ""))
+        and not step_hits(step)
+        for step in steps
+    )
+
+
+def _paired_match(
+    condition: str, conditions: set[str | None], valid_impact: bool
+) -> bool:
+    if condition.startswith(PROVEN_GUARD):
+        if not valid_impact:
+            return False
+        prefix = PROVEN_GUARD
+    else:
+        prefix = ""
+    match = PAIRED_CONDITION.fullmatch(condition.removeprefix(prefix))
+    return match is not None and f"{prefix}{match[1]} == 'true'" in conditions
+
+
 def job_covers(
     name: object, job: object, jobs: dict[object, object], scope: str
 ) -> bool:
     """An always-running job whose steps for `scope` cover every case: one has no `if`, or two have the `== 'true'` and `!= 'true'` forms of one condition."""
-    steps = job.get("steps") if isinstance(job, dict) else None
+    raw_steps = job.get("steps") if isinstance(job, dict) else None
+    steps: list[object] = (
+        raw_steps if isinstance(raw_steps, list) and job_always_runs(name, jobs) else []
+    )
     conditions = {
         skips_a_run(step)
-        for step in (steps if job_always_runs(name, jobs) else None) or []
-        if step_runs_check(job, step, scope)
+        for step in steps
+        if isinstance(step, dict) and step_runs_check(job, step, scope)
     }
+    valid_impact = _valid_impact_step(steps)
     return None in conditions or any(
-        isinstance(c, str)
-        and PAIRED_CONDITION.fullmatch(c)
-        and c.replace("!= 'true'", "== 'true'") in conditions
+        isinstance(c, str) and _paired_match(c, conditions, valid_impact)
         for c in conditions
     )
 
@@ -604,6 +694,12 @@ def runs_whole_check(workflow: object, sharded: bool = False) -> bool:
 
 def ci_check_gap(root: Path, sharded: bool = False) -> str | None:
     """Why no workflow runs the check on every pull request, or None when one does."""
+    from forge import detect_forge
+
+    if detect_forge(root) == "gitlab":
+        from gitlab_ci import gitlab_ci_check_gap
+
+        return gitlab_ci_check_gap(root, sharded)
     import yaml
 
     from ci_setup import project_workflows

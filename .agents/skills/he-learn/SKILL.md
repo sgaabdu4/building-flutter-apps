@@ -14,11 +14,11 @@ flowchart TD
   T -->|Repeated failure| R[Research: confirm common cause]
   T -->|Escaped bug| P
   T -->|Lasting decision or steering| A[Decision capture]
-  T -->|Task end| RT[Retro: sort each item; plan Retro line]
+  T -->|Task end| RT[Retro: sort items; plan Retro line]
   T -->|No durable gap| N[Continue without new files]
   RT -->|Prevention needed| P
   RT -->|None or outside cause| D
-  R --> P[Repair cause and existing deterministic prevention]
+  R --> P[Repair cause + deterministic check]
   P --> L{Adequate executable prevention?}
   L -->|Yes| V[Original failure + nearby valid case]
   L -->|No; limitation demonstrated| S[Writing Great Skills: smallest procedural repair]
@@ -56,12 +56,13 @@ flowchart TD
 | Ran too late: an existing check first ran at push or CI | The check is a test, analyzer or lint for the touched files (HE Build's focused checks) → fix the worker brief or plan step that skipped it, and name that step. Otherwise → Hard Eng fault row. Never add it to the Stop hook |
 | Mechanical: pattern, banned API, file place, size, shape | Deterministic check at its owner: an existing lint or check rule first, else the smallest new one; never one checker per incident |
 | Judgement: a defect only a reviewer can find | Add or sharpen one project `REQ-` rule in `docs/requirements.md`, which review applies; name its ID. In Hard Eng itself, the owner is [Code Review's review method](../code-review/references/review.md) |
-| Outside cause: outage, upstream release | None + the reason, or a freshness hold on the broken release (the freshness gate's `holds`, in [gates](../he/references/gates.md)) |
+| Outside cause: outage, upstream release | None + the reason, or a freshness hold on the broken release (freshness `holds` in [gates](../he/references/gates.md)) |
 
 - A retro item caused by a second copy of a rule, value or type → merge that copy into its one owner in this change and record it on the plan's `Single source:` line. That line says what to do when the copy cannot merge.
+- Unexpected slowness → [HE-SLOWNESS-BUG](../he/references/requirements.md#he-slowness-bug) (diagnose, measure + prevent).
 
 ## Apply + continue
 
-- Decisions/steering = [terse ADR capture](references/decisions.md). Matching accepted ADRs are shown by the Stop hook; still read applicable ones before applying a past lesson; current user instructions + verified applicability govern. A code/decision conflict may be a product regression, not stale documentation.
+- Decisions/steering = [terse ADR capture](references/decisions.md). Matching accepted ADRs are shown by the Stop hook; still read applicable ones before applying them; current user instructions + verified applicability govern. A code/decision conflict may be a product regression, not stale documentation.
 - Scope = authorized local prevention continues through [HE Build](../he-build/SKILL.md) with affected checks; post-ship edits need fresh proof and separately authorized [HE Ship](../he-ship/SKILL.md) delivery. Source-toolkit/global/cross-project changes require their own existing authority.
 - Progress = fix risk at the affected stage; learning does not seize unrelated work. No useful durable gap → no new artifact. Missing evidence/authority → retain the concrete next action in the existing plan. A checkpoint, ADR or skill is never a substitute for implementation and proof.

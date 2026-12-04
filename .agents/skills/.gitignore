@@ -1,0 +1,3 @@
+# The setup of a removed skill left packages and recordings in its folder. They stay out of git; delete the folder when you do not need them.
+/marketing-video/
+/product-walkthrough-video/

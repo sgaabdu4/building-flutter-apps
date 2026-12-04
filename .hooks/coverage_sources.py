@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -115,15 +116,29 @@ def erased_typescript(files: set[Path]) -> set[Path]:
     )
     if not candidates:
         return set()
-    script = """
+    bun_script = """
 const sources = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 console.log(JSON.stringify(sources.map(([loader, source]) => {
   try { return new Bun.Transpiler({ loader }).transformSync(source); }
   catch { return null; }
 })));
 """
+    deno_script = """
+import { stripTypeScriptTypes } from "node:module";
+const sources = JSON.parse(await new Response(Deno.stdin.readable).text());
+console.log(JSON.stringify(sources.map(([loader, source]) => {
+  if (loader === "tsx") return null;
+  try { return stripTypeScriptTypes(source); }
+  catch { return null; }
+})));
+"""
+    command = (
+        ["bun", "-e", bun_script]
+        if shutil.which("bun") or not shutil.which("deno")
+        else ["deno", "eval", "--no-config", deno_script]
+    )
     result = subprocess.run(
-        ["bun", "-e", script],
+        command,
         input=json.dumps(
             [
                 ["tsx" if file.suffix == ".tsx" else "ts", file.read_text()]
@@ -155,10 +170,13 @@ COUNTER_NODES = ("brace_stmt", "closure_expr", "original_init", "top_level_code_
 
 def erased_swift(files: set[Path]) -> set[Path]:
     """Parse-only proof: no body, closure or initial value, so Xcode lists no counters."""
-    erased = set()
-    for file in sorted(files):
-        if IF_DIRECTIVE.search(file.read_text()):
-            continue  # The parse drops code inside conditional compilation.
+    from project_files import parallel_map
+
+    candidates = [
+        file for file in sorted(files) if not IF_DIRECTIVE.search(file.read_text())
+    ]
+
+    def is_erased(file: Path) -> bool:
         parsed = subprocess.run(
             ["swiftc", "-frontend", "-dump-parse", str(file)],
             capture_output=True,
@@ -166,11 +184,17 @@ def erased_swift(files: set[Path]) -> set[Path]:
             check=False,
             timeout=60,
         )
-        if parsed.returncode == 0 and not any(
+        return parsed.returncode == 0 and not any(
             f"({node}" in parsed.stdout for node in COUNTER_NODES
-        ):
-            erased.add(file)
-    return erased
+        )
+
+    return {
+        file
+        for file, ok in zip(
+            candidates, parallel_map(is_erased, candidates), strict=True
+        )
+        if ok
+    }
 
 
 TOOL_CONFIGS = frozenset(
@@ -216,6 +240,7 @@ CODE_EXTENSIONS = {
     "python": {".py"},
     "javascript": {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"},
     "dart": {".dart"},
+    "deno": {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"},
 }
 PLAYWRIGHT_TEST_DIR = re.compile(r"""\btestDir\s*:\s*(["'])(?:\./)?([^/"'\\]+)\1""")
 PLAYWRIGHT_GLOBAL = re.compile(r"""\bglobal(?:Setup|Teardown)\s*:\s*(["'])([^"']+)\1""")
@@ -282,12 +307,18 @@ def source_roots(directory: Path, language: str, files: list[Path]) -> set[str]:
         ):
             continue
         relative = path.relative_to(directory)
+        deno_test = False
+        if language == "deno":
+            from deno_setup import is_deno_test_file
+
+            deno_test = is_deno_test_file(relative)
         if (
             language == "javascript"
             and len(relative.parts) == 1
             and root_tool_config(relative.name)
         ) or (
-            nonproduction_source(relative)
+            deno_test
+            or nonproduction_source(relative)
             or {".hooks", ".agents"} & set(relative.parts)
         ):
             continue
@@ -320,7 +351,7 @@ def require_listed_sources(
     root: Path, packages: list[Group], files: list[Path], python_only: bool
 ) -> None:
     """Code added after setup is checked only once its package lists it."""
-    languages = {"python"} if python_only else {"python", "javascript", "dart"}
+    languages = {"python"} if python_only else {"python", "javascript", "dart", "deno"}
     groups = [group for group in packages if group.get("language") in languages]
     if not groups:
         return
@@ -346,6 +377,7 @@ def require_listed_sources(
             steps = {
                 "python": f"{add} and to every check that names them (tests --cov=, annotations, dead-code, duplicates)",
                 "javascript": f"{add}. TypeScript also needs each in the `include` list of the package's TypeScript configuration. Tests must then cover that code. {tests}",
+                "deno": f"{add}. Tests must then cover that code. {tests}",
                 "dart": f"move each under lib/ (for example {first} to lib/{first}) and test it there. Or {add}. Tests must then cover that code, and those tests need `test` as a dev dependency and a setup rerun. {tests}",
             }[language]
             raise ValueError(

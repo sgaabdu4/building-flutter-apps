@@ -100,6 +100,19 @@ def decision(payload: object) -> dict[str, object] | None:
 
         if problem := merge_problem(command, cwd):
             return deny(f"Merge refused: {problem}", agy)
+    bare_lower = command.replace("\\\n", "").translate(UNQUOTE).lower()
+    if "glab" in bare_lower or ("push" in bare_lower and "merge_request" in bare_lower):
+        from pathlib import Path
+
+        from forge import detect_forge, repo_root_for
+        from gitlab_merge import glab_merge_problem, watched_glab
+
+        if (
+            detect_forge(repo_root_for(Path(cwd))) == "gitlab"
+            and watched_glab(command)
+            and (problem := glab_merge_problem(command, cwd))
+        ):
+            return deny(f"Merge refused: {problem}", agy)
     if skip_poll or ("sleep" not in command and "select(" not in command):
         return None
     from wait_text import polls

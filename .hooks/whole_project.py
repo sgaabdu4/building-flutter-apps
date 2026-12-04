@@ -22,15 +22,19 @@ from comments import (
     pattern_switch_offs,
     security_hits,
 )
+from dependency_graph import is_workflow
 from fallow_settings import SETTINGS_FILES, settings_switch_offs
+from flutter_screens import flutter_packages
 from generated_marks import copy_findings, generated_sources
 from gitleaks_rules import DEFAULT_RULE_IDS
 from gitleaks_scan import config_variable_hits
+from plans import _is_test as is_test_path
 from project_files import GIT_LISTING
 from ruff_settings import SETTINGS_FILES as RUFF_FILES
 from ruff_settings import settings_switch_offs as ruff_switch_offs
 from rust_settings import CLIPPY_FILES, rust_file_hits
 from shellcheck_rc import rc_hits
+from shipping import ShippingError, load_policy
 from workflow_blocking import hard_eng_workflow, workflow_hits
 
 LINE_IGNORES = {".gitleaksignore", ".semgrepignore"}
@@ -38,7 +42,9 @@ TEXT_SUFFIXES = {
     *HASH,
     *SLASH,
     ".md",
+    ".sql",
     ".json",
+    ".jsonc",
     ".toml",
     ".yaml",
     ".yml",
@@ -52,6 +58,8 @@ LINKED_NAMES = {
     *RUFF_FILES,
     "Cargo.toml",
     *CLIPPY_FILES,
+    "deno.json",
+    "deno.jsonc",
 }
 MARKER = re.compile(r"\b(TODO|FIXME|HACK|XXX)\b")
 ALLOWLIST_LINE = re.compile(r"\s*(\[\[?[\w.-]*allowlists?\]\]?|[\w.-]*allowlists?\s*=)")
@@ -64,6 +72,10 @@ MARKER_HEADER = (
 MARKDOWN_HEADER = (
     "HE-NAMED-MARKDOWN: A markdown file that no other tracked file names has no reader: "
     "fix it at the cause, so name it where a reader opens it or delete it; never suppress it."
+)
+UI_HEADER = (
+    "HE-UI-SOURCE: A screen takes its colours, sizes and base elements from the token files "
+    "and the shared library: use a token or a library part, never a typed value. The rule is intended and has no waiver; fix the project, never suppress it."
 )
 MARKDOWN_NAME = re.compile(r"[\w.+-]+\.md\b")
 NEEDS_NO_LINK = {
@@ -86,7 +98,13 @@ NEEDS_NO_LINK = {
     "LICENSE",
     "NOTICE",
 }
-NEEDS_NO_LINK_FOLDERS = ("docs/adr/", "docs/requirements.md", ".github/", *UNOWNED)
+NEEDS_NO_LINK_FOLDERS = (
+    "docs/adr/",
+    "docs/requirements.md",
+    ".github/",
+    ".gitlab/",
+    *UNOWNED,
+)
 
 
 def listed_names(root: Path) -> list[str]:
@@ -112,19 +130,25 @@ def is_settings_name(name: str) -> bool:
     )
 
 
-def linked_folder_hits(root: Path, name: str, names: list[str]) -> list[str]:
-    """A link to a folder that holds a settings file, or a `.cargo` folder link, since the checks read those files by their path."""
+def linked_folder_files(root: Path, name: str, names: list[str]) -> list[str] | None:
+    """The listed files below the folder of the repository that the link `name` leads to, or None when it leads to no such folder. A link to the repository folder itself holds every other listed file."""
     try:
         target = (root / name).resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
-        return []
+        return None
     if not (root / name).is_dir():
+        return None
+    if target == ".":
+        return [other for other in names if other != name]
+    return [other for other in names if other.startswith(target.rstrip("/") + "/")]
+
+
+def linked_folder_hits(root: Path, name: str, names: list[str]) -> list[str]:
+    """A link to a folder that holds a settings file, or a `.cargo` folder link, since the checks read those files by their path."""
+    files = linked_folder_files(root, name, names)
+    if files is None:
         return []
-    held = [
-        other
-        for other in names
-        if other.startswith(target.rstrip("/") + "/") and is_settings_name(other)
-    ]
+    held = [other for other in files if is_settings_name(other)]
     if held or PurePosixPath(name).name == ".cargo":
         inside = f" that holds {held[0]}" if held else ""
         return [
@@ -225,38 +249,57 @@ def _line(lines: list[str], key: str) -> int:
     return next((n for n, line in enumerate(lines, 1) if pattern.match(line)), 1)
 
 
-def switch_offs(root: Path, texts: dict[str, str]) -> list[str]:
+def config_switch_offs(root: Path, name: str, base: str, text: str) -> list[str]:
+    found = rust_file_hits(name, text)
+    if base in {".shellcheckrc", "shellcheckrc"}:
+        found += rc_hits(name, text)
+    if base == ".gitleaks.toml":
+        found += gitleaks_switch_offs(name, text)
+    if assigns_variables(name):
+        found += config_variable_hits(name, text)
+    if base == "Cargo.toml":
+        found += cargo_switch_offs(name, text)
+    if base in SETTINGS_FILES:
+        found += settings_switch_offs(root, name, text)
+    if base in RUFF_FILES:
+        found += ruff_switch_offs(root, name, text)
+    if base == "pyproject.toml":
+        from python_dead_code import settings_switch_offs as dead_code_switch_offs
+
+        found += dead_code_switch_offs(root, name, text)
+    if base in {"deno.json", "deno.jsonc"}:
+        from deno_setup import deno_settings_switch_offs
+
+        found += deno_settings_switch_offs(root, name, text)
+    return found
+
+
+def switch_offs(
+    root: Path, texts: dict[str, str], skipped: set[str] | None = None
+) -> list[str]:
+    from pbt_guards import pbt_file_hits
+
     owned = [name for name in texts if not name.startswith(UNOWNED)]
-    skipped = generated_sources(root, owned)
+    if skipped is None:
+        skipped = generated_sources(root, owned)
     found: list[str] = []
     for name in (name for name in owned if name not in skipped):
         text = texts[name]
         lines = list(enumerate(text.splitlines(), 1))
         base = PurePosixPath(name).name
         entries = entry_file(root, name, LINE_IGNORES)
-        if hard_eng_workflow(name):
+        if hard_eng_workflow(name, root):
             found += workflow_hits(name, text)
         if (
             entries
-            or hard_eng_workflow(name)
+            or hard_eng_workflow(name, root)
             or SECURITY_OFF.search(text)
             or any(w in text for w in RETRY_WORDS)
         ):
             found += security_hits(root, name, lines, "holds", entries)
         found += pattern_switch_offs(root, name, lines, "holds")
-        if base in {".shellcheckrc", "shellcheckrc"}:
-            found += rc_hits(name, text)
-        if base == ".gitleaks.toml":
-            found += gitleaks_switch_offs(name, texts[name])
-        if assigns_variables(name):
-            found += config_variable_hits(name, text)
-        if base == "Cargo.toml":
-            found += cargo_switch_offs(name, text)
-        if base in SETTINGS_FILES:
-            found += settings_switch_offs(root, name, text)
-        found += rust_file_hits(name, text)
-        if base in RUFF_FILES:
-            found += ruff_switch_offs(root, name, text)
+        found += config_switch_offs(root, name, base, text)
+        found += pbt_file_hits(name, text, "holds", root=root, texts=texts)
     return found
 
 
@@ -328,19 +371,147 @@ def text_files(root: Path, names: list[str] | None = None) -> dict[str, str]:
     return texts
 
 
-def validate_whole_project(root: Path) -> None:
+UI_FILE_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte", ".astro") + (
+    ".css",
+    ".scss",
+    ".less",
+    ".html",
+)
+JSX_OPEN = re.compile(
+    r"(?:^|[=(?:]|return|=>|&&|\|\|)\s*<[A-Za-z][\w.]*\b[^<>]*>", re.MULTILINE
+)
+JSX_CLOSE = re.compile(r"</[A-Za-z][\w.]*>|/>")
+WIDGET_WORD = re.compile(r"Widget\b")
+HTML_TEMPLATE = re.compile(r"\b(?:html|svg)\s*`\s*<")
+SWIFT_UI = re.compile(r"^import\s+(?:SwiftUI|UIKit)\b", re.MULTILINE)
+COMPOSE = re.compile(r"@Composable\b|\bandroidx\.compose\b")
+ANDROID_LAYOUT = re.compile(r"(?:^|/)res/layout[\w-]*/[^/]+\.xml$")
+FLUTTER_SDK = re.compile(r"^\s*sdk:\s*flutter\b", re.MULTILINE)
+
+
+def holds_ui(name: str, text: str, flutter_bases: set[str]) -> bool:
+    if name.endswith(UI_FILE_SUFFIXES) or ANDROID_LAYOUT.search(name):
+        return True
+    if name.endswith((".js", ".ts")):
+        return bool(
+            (JSX_OPEN.search(text) and JSX_CLOSE.search(text))
+            or HTML_TEMPLATE.search(text)
+        )
+    if name.endswith(".swift"):
+        return bool(SWIFT_UI.search(text))
+    if name.endswith(".kt"):
+        return bool(COMPOSE.search(text))
+    return (
+        name.endswith(".dart")
+        and bool(WIDGET_WORD.search(text))
+        and any(name.startswith(f"{base}lib/") for base in flutter_bases)
+    )
+
+
+def first_ui_file(root: Path, texts: dict[str, str]) -> str | None:
+    """The first UI source file of a project with no ui_paths that the exemption reader does not exempt, read from the file list the pass already holds."""
+    bases = set(flutter_packages(root)) | {
+        name.removesuffix("pubspec.yaml")
+        for name, text in texts.items()
+        if name.endswith("pubspec.yaml") and FLUTTER_SDK.search(text)
+    }
+    names = [
+        name
+        for name, text in texts.items()
+        if not name.startswith(UNOWNED)
+        and not is_test_path(PurePosixPath(name))
+        and holds_ui(name, text, bases)
+    ]
+    if not names:
+        return None
+    from ui_exempt import exemption
+
+    names = [name for name in names if not exemption(name, texts[name])]
+    skipped = generated_sources(root, names)
+    return next((name for name in names if name not in skipped), None)
+
+
+def ui_hits(root: Path, texts: dict[str, str]) -> list[str]:
+    try:
+        policy = load_policy(root, required=False)
+    except ShippingError:
+        return []
+    if policy is None:
+        return []
+    if not policy["ui_paths"]:
+        found = first_ui_file(root, texts)
+        return [f"UI files found at {found}; add them to ui_paths."] if found else []
+    from ui_whole import ui_findings_whole
+
+    return ui_findings_whole(root, texts, policy["ui_paths"], policy["ui_library"])
+
+
+def workflow_mise_token_hits(texts: dict[str, str], skipped: set[str]) -> list[str]:
+    workflows = [
+        name
+        for name in texts
+        if is_workflow(name)
+        and name not in skipped
+        and not name.startswith(UNOWNED)
+        and "mise" in texts[name]
+    ]
+    if not workflows:
+        return []
+    from ci_cache import mise_token_hits
+
+    return [
+        hit for name in sorted(workflows) for hit in mise_token_hits(name, texts[name])
+    ]
+
+
+def workflow_secret_upload_hits(texts: dict[str, str], skipped: set[str]) -> list[str]:
+    pipelines = [
+        name
+        for name in texts
+        if (is_workflow(name) or name == ".gitlab-ci.yml")
+        and name not in skipped
+        and not name.startswith(UNOWNED)
+        and (
+            ("upload-artifact" in texts[name] and "secrets" in texts[name].lower())
+            or (name == ".gitlab-ci.yml" and "artifacts" in texts[name])
+        )
+    ]
+    if not pipelines:
+        return []
+    from ci_secret_upload import secret_upload_hits
+
+    return [
+        hit
+        for name in sorted(pipelines)
+        for hit in secret_upload_hits(name, texts[name])
+    ]
+
+
+def validate_whole_project(root: Path, changed: set[str] | None = None) -> None:
+    from doc_checks import DOC_HEADER, doc_hits
+    from env_config import ENV_CONFIG_HEADER, env_config_findings
+    from formal_gates import FORMAL_HEADER, formal_prover_gate_hits
+    from python_dead_code import DEAD_CODE_HEADER, dead_code_hits
+    from rule_files import RULE_FILES_HEADER, rule_file_hits
+    from sql_invariants import SQL_INVARIANT_HEADER, sql_project_checks
+    from supabase_setup import RLS_AUTH_HEADER
+
     names = listed_names(root)
     texts = text_files(root, names)
+    owned = [name for name in texts if not name.startswith(UNOWNED)]
+    skipped = generated_sources(root, owned)
     sources = source_names(root, texts)
+    rls_hits, sql_hits = sql_project_checks(root, texts, changed)
     kinds = [
         (
             SWITCH_OFF_HEADER,
             [
-                *switch_offs(root, texts),
+                *switch_offs(root, texts, skipped),
                 *linked_settings(root, names),
                 *copy_findings(root),
             ],
         ),
+        (FORMAL_HEADER, formal_prover_gate_hits(root, texts)),
         (MARKER_HEADER, excuse_markers(root, texts, sources)),
         (
             COMMENT_HEADER,
@@ -352,11 +523,31 @@ def validate_whole_project(root: Path) -> None:
             ],
         ),
         (MARKDOWN_HEADER, unnamed_markdown(texts)),
+        (RULE_FILES_HEADER, rule_file_hits(root, names)),
+        (DOC_HEADER, doc_hits(root, names, texts, changed)),
+        (RLS_AUTH_HEADER, rls_hits),
+        (SQL_INVARIANT_HEADER, sql_hits),
+        (DEAD_CODE_HEADER, dead_code_hits(root, texts)),
+        (ENV_CONFIG_HEADER, env_config_findings(root, names, texts)),
     ]
+    if mise_hits := workflow_mise_token_hits(texts, skipped):
+        from ci_cache import MISE_TOKEN_HEADER
+
+        kinds.append((MISE_TOKEN_HEADER, mise_hits))
+    if upload_hits := workflow_secret_upload_hits(texts, skipped):
+        from ci_secret_upload import SECRET_UPLOAD_HEADER
+
+        kinds.append((SECRET_UPLOAD_HEADER, upload_hits))
     blocks = [
         "\n".join([header, *(f"  {hit}" for hit in found)])
         for header, found in kinds
-        if found
+        if found and header != UI_HEADER
     ]
+    if ui := ui_hits(root, texts):
+        blocks.append(
+            ui[0]
+            if ui[0].startswith("UI files found")
+            else "\n".join([UI_HEADER, *(f"  {hit}" for hit in ui)])
+        )
     if blocks:
         raise ValueError("\n".join(blocks))

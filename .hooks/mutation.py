@@ -64,12 +64,15 @@ def run(
     output: Path,
 ) -> int:
     """Run in its own group so the cap stops every runner the tool started."""
+    from tool_setup import command_uv_env
+
     remaining = None if deadline is None else deadline - time.monotonic()
     with output.open("a") as log:
         try:
             return run_in_group(
                 command,
                 cwd=directory,
+                env=command_uv_env(command),
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 timeout=remaining,

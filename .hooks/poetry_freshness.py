@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from freshness import Stale, newer
-from tool_setup import managed_command
+from tool_setup import command_uv_env, managed_command
 
 REQUIREMENT = re.compile(
     r"\s*(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)\s*(?P<extras>\[[^\]]*\])?"
@@ -179,11 +179,12 @@ def poetry_steps(directory: Path, stale: list[Stale]) -> str:
 
 def solver_versions(directory: Path, args: list[str]) -> dict[str, str]:
     """The version that Poetry's solver picks for each package that its dry run lists."""
+    command = managed_command(["poetry", *args])
     environment = {**os.environ, "POETRY_SOLVER_MIN_RELEASE_AGE": "2"}
     done = subprocess.run(
-        managed_command(["poetry", *args]),
+        command,
         cwd=directory,
-        env=environment,
+        env=command_uv_env(command, environment),
         capture_output=True,
         text=True,
         check=False,

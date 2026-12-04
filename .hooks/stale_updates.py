@@ -19,15 +19,20 @@ from tidy_guards import (
     TidyStop,
     cargo_target,
     expire_rescues,
+    flutter_build_cache,
     foreign_folder,
     holds_repository,
     idle,
     idle_worktree,
     inside,
+    locked,
     logged_ids,
+    next_build_cache,
     note,
     open_paths,
     paused_branches,
+    prune_shared_caches,
+    push_copies,
     quiet_folders,
     reflog_time,
     same_place,
@@ -39,9 +44,14 @@ from tidy_guards import (
 
 OWNER = re.compile(r"hard-eng-update (\d+)")
 TEMPORARY = re.compile(
-    r"hard-eng-(?:update|push|gate|gitleaks|dart-parser|scaffold-check|mutation|tidy)-[a-z0-9_]{8}"
+    r"hard-eng-(?:update|push|gate|gitleaks|dart-parser|scaffold-check|mutation|tidy|seal|look|challenge|rules)-[a-z0-9_]{8}"
 )
 WORKTREE = re.compile(r"hard-eng-(?:update-.+/candidate|push-.+/project)")
+BUILD_CACHES: tuple[tuple[str, str, Callable[[Path], bool]], ...] = (
+    ("target", "cargo target", cargo_target),
+    (".dart_tool/flutter_build", "flutter build cache", flutter_build_cache),
+    (".next/cache", "next build cache", next_build_cache),
+)
 
 
 def alive(process: int) -> bool:
@@ -58,24 +68,34 @@ def abandoned(path: Path, owner: re.Match[str] | None) -> bool:
     """Updaters before the lock ran under a one-hour hook, and a push's checks end within a day."""
     if owner is not None:
         return not alive(int(owner[1]))
+    if not path.exists():
+        return True
+    if locked(path.parent):
+        return False
     hours = 6 if path.name == "candidate" else 24
     try:
         return time.time() - path.parent.stat().st_mtime > hours * 3600
     except FileNotFoundError:
-        return False
+        return True
 
 
 def sweep_temporary() -> None:
     """Directories a killed Hard Eng process left behind; none of its runs lasts a day."""
-    for path in Path(tempfile.gettempdir()).iterdir():
+    from tool_setup import temporary_root
+
+    roots = {Path(tempfile.gettempdir()), temporary_root()}
+    for folder in (*roots, *map(push_copies, roots)):
         with suppress(OSError):
-            if (
-                TEMPORARY.fullmatch(path.name)
-                and path.is_dir()
-                and not path.is_symlink()
-                and time.time() - path.stat().st_mtime > 24 * 3600
-            ):
-                shutil.rmtree(path)
+            for path in list(folder.iterdir()):
+                with suppress(OSError):
+                    if (
+                        TEMPORARY.fullmatch(path.name)
+                        and path.is_dir()
+                        and not path.is_symlink()
+                        and time.time() - path.stat().st_mtime > 24 * 3600
+                        and not locked(path)
+                    ):
+                        shutil.rmtree(path)
 
 
 def stop_idle_watcher(worktree: Path) -> None:
@@ -110,10 +130,11 @@ def remove_stale_candidates(root: Path) -> None:
             continue
         if not abandoned(path, owner):
             continue
-        if owner is not None and not path.exists():
-            subprocess.run(
-                ["git", "worktree", "unlock", str(path)], cwd=root, check=True
-            )
+        if not path.exists():
+            if "locked" in fields:
+                subprocess.run(
+                    ["git", "worktree", "unlock", str(path)], cwd=root, check=True
+                )
         elif not subprocess.run(
             ["git", "worktree", "remove", "--force", "--force", str(path)],
             cwd=root,
@@ -181,9 +202,11 @@ class Tidy:
     scratch: Path
     common: Path
     answers: dict[str, dict[str, float]]
+    gitlab_target: tuple[str, str] | None = None
 
     @classmethod
     def open(cls, root: Path, removed: Counter[str]) -> "Tidy":
+        from forge import detect_forge, gitlab_origin
         from shipping import ShippingError, origin_repository
         from update_runner import update_base
 
@@ -192,12 +215,15 @@ class Tidy:
             tip = fetch_tip(root, base)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise TidyStop(f"fetch of the base branch failed: {error}") from error
+        origin_url = tidy_git(root, "config", "--get", "remote.origin.url").strip()
+        gitlab_target: tuple[str, str] | None = None
         try:
-            repository = origin_repository(
-                tidy_git(root, "config", "--get", "remote.origin.url").strip()
-            )
+            repository = origin_repository(origin_url)
         except ShippingError:
             repository = None
+            if detect_forge(root) == "gitlab":
+                with suppress(ShippingError):
+                    gitlab_target = gitlab_origin(origin_url)
         heads = tidy_git(root, "ls-remote", "--heads", "origin")
         on_origin = {
             line.split("\t")[1].removeprefix("refs/heads/")
@@ -233,6 +259,7 @@ class Tidy:
             scratch,
             common,
             load_answers(common / ANSWERS),
+            gitlab_target,
         )
 
     def content_merged(self, head: str) -> bool:
@@ -258,17 +285,12 @@ class Tidy:
     def named_commits(self, cwd: Path, refs: list[str], tips: list[str]) -> set[str]:
         """The tips and both commit ids of every line in the logs of the refs; a zero id is no commit."""
         commits = set(tips)
-        for ref in refs:
-            log = Path(
-                tidy_git(
-                    cwd,
-                    "rev-parse",
-                    "--path-format=absolute",
-                    "--git-path",
-                    f"logs/{ref}",
-                ).strip()
-            )
-            commits |= logged_ids(log)
+        if refs:
+            args = [item for ref in refs for item in ("--git-path", f"logs/{ref}")]
+            output = tidy_git(cwd, "rev-parse", "--path-format=absolute", *args)
+            for line in output.splitlines():
+                if line.strip():
+                    commits |= logged_ids(Path(line.strip()))
         return {commit for commit in commits if commit.strip("0")}
 
     def unreachable(self, commits: set[str], *excluded: str) -> list[str]:
@@ -372,10 +394,28 @@ class Tidy:
         )
 
     def pr_merged(self, head: str, branch: str | None) -> bool:
-        """gh finds a merged PR with this exact head; a no is remembered for a day."""
+        """gh or glab finds a merged PR/MR with this exact head; a no is remembered for a day."""
         key = f"{branch}@{head}"
-        if branch is None or self.repository is None or self.fresh("unmerged", key):
+        if (
+            branch is None
+            or (self.repository is None and self.gitlab_target is None)
+            or self.fresh("unmerged", key)
+        ):
             return False
+        if self.gitlab_target is not None:
+            from gitlab_tools import tidy_gitlab_mrs
+
+            mrs = tidy_gitlab_mrs(
+                self.root, *self.gitlab_target, "merged", branch, self.base
+            )
+            found = any(
+                isinstance(mr, dict)
+                and str(mr.get("sha") or "").lower() == head.lower()
+                for mr in mrs or []
+            )
+            if mrs is not None and not found:
+                self.remember("unmerged", key)
+            return found
         pulls = self.pulls("merged", branch, "headRefOid")
         found = any(
             isinstance(pull, dict) and pull.get("headRefOid") == head
@@ -386,11 +426,22 @@ class Tidy:
         return found
 
     def open_pr(self, branch: str) -> bool:
-        """True when the branch has an open PR, or when no answer can say that it has none; a yes is remembered for a day."""
+        """True when the branch has an open PR/MR, or when no answer can say that it has none; a yes is remembered for a day."""
         if branch not in self.on_origin:
             return False
-        if self.repository is None or self.fresh("open", branch):
+        if (self.repository is None and self.gitlab_target is None) or self.fresh(
+            "open", branch
+        ):
             return True
+        if self.gitlab_target is not None:
+            from gitlab_tools import tidy_gitlab_mrs
+
+            mrs = tidy_gitlab_mrs(
+                self.root, *self.gitlab_target, "open", branch, self.base
+            )
+            if mrs:
+                self.remember("open", branch)
+            return mrs is None or bool(mrs)
         pulls = self.pulls("open", branch, "number")
         if pulls:
             self.remember("open", branch)
@@ -599,39 +650,50 @@ class Tidy:
             except ITEM_ERRORS as error:
                 note(f"kept branch {line.split(' ')[1]}: {error}")
 
-    def target_reason(self, path: Path) -> str | None:
-        target = path / "target"
+    def target_reason(
+        self,
+        path: Path,
+        relative: str,
+        label: str,
+        detector: Callable[[Path], bool],
+        is_idle: Callable[[], bool],
+        is_busy: Callable[[], bool],
+    ) -> str | None:
+        target = path / relative
         checks: list[tuple[str, Callable[[], bool]]] = [
             (
-                "no cargo build folder",
-                lambda: not (path / "Cargo.toml").is_file() or not cargo_target(path),
+                f"no {label}",
+                lambda: (
+                    (relative == "target" and not (path / "Cargo.toml").is_file())
+                    or not detector(path)
+                ),
             ),
             (
                 "the build folder is a link or a mount point",
-                lambda: foreign_folder(path, target),
+                lambda: (
+                    foreign_folder(path, target)
+                    or (target.parent != path and foreign_folder(path, target.parent))
+                ),
             ),
             (
                 "git does not ignore it",
                 lambda: (
                     tidy_run(
-                        path, 120, "git", "check-ignore", "-q", "target"
+                        path, 120, "git", "check-ignore", "-q", relative
                     ).returncode
                     != 0
                 ),
             ),
             (
                 "git tracks files in it",
-                lambda: bool(tidy_git(path, "ls-files", "--", "target").strip()),
+                lambda: bool(tidy_git(path, "ls-files", "--", relative).strip()),
             ),
-            (
-                "worktree used in the last 24 hours",
-                lambda: not idle_worktree(path),
-            ),
+            ("worktree used in the last 24 hours", lambda: not is_idle()),
             (
                 "build folder changed in the last 24 hours",
                 lambda: not quiet_folders(target),
             ),
-            ("a process is inside", lambda: self.worktree_busy(path)),
+            ("a process is inside", is_busy),
             (
                 "a nested repository is inside it",
                 lambda: holds_repository(target),
@@ -648,13 +710,29 @@ class Tidy:
             or same_place(path.resolve(), self.session)
         ):
             return
-        reason = self.target_reason(path)
-        if reason is None:
-            shutil.rmtree(path / "target")
-            note(f"removed build folder {path / 'target'} (idle cargo target)")
-            self.removed["build folders"] += 1
-        elif not reason.startswith("no cargo"):
-            note(f"kept build folder {path / 'target'}: {reason}")
+        idle_state: list[bool] = []
+        busy_state: list[bool] = []
+
+        def is_idle() -> bool:
+            if not idle_state:
+                idle_state.append(idle_worktree(path))
+            return idle_state[0]
+
+        def is_busy() -> bool:
+            if not busy_state:
+                busy_state.append(self.worktree_busy(path))
+            return busy_state[0]
+
+        for relative, label, detector in BUILD_CACHES:
+            reason = self.target_reason(
+                path, relative, label, detector, is_idle, is_busy
+            )
+            if reason is None:
+                shutil.rmtree(path / relative)
+                note(f"removed build folder {path / relative} (idle {label})")
+                self.removed["build folders"] += 1
+            elif reason != f"no {label}":
+                note(f"kept build folder {path / relative}: {reason}")
 
     def trim_targets(self) -> None:
         """A failure on one build folder keeps it and goes on; a failed listing stops the repository."""
@@ -670,6 +748,7 @@ class Tidy:
         self.remove_branches()
         self.trim_targets()
         expire_rescues(self.root, time.time())
+        prune_shared_caches()
 
 
 def tidy(root: Path) -> None:

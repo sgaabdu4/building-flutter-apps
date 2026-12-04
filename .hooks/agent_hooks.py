@@ -10,6 +10,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
+from claude_files import claude_files
 from gate_config import JsonObject, JsonValue, nonproduction_source, repository_files
 from project_files import GIT_LISTING, keeping
 
@@ -63,27 +64,7 @@ def configure_instructions(
     instructions = {
         "AGENTS.md": (source / "AGENTS.md").read_text().rstrip(),
     }
-    listed = subprocess.check_output(
-        [
-            "git",
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--",
-            ":(glob)**/CLAUDE.md",
-            ":(glob)**/CLAUDE.local.md",
-            ":(glob,exclude)**/node_modules/**",
-            ":(glob,exclude)**/vendor/**",
-            ":(glob,exclude)**/.venv/**",
-            ":(glob,exclude)**/.dart_tool/**",
-            ":(glob,exclude)**/build/**",
-            ":(glob,exclude).agents/**",
-            ":(glob,exclude).hard-eng/**",
-        ],
-        cwd=root,
-        text=True,
-    ).split("\0")
+    listed = claude_files(root)
     retired: list[str] = []
     replacing: list[str] = []
     for name in sorted(
@@ -331,15 +312,9 @@ CODEX_MERGE_RULE = "".join(
 
 
 def codex_rule_change(root: Path) -> dict[str, str]:
-    rules = root / CODEX_RULES_FILE
-    if (
-        not rules.is_symlink()
-        and rules.is_file()
-        and rules.resolve() == root.resolve() / CODEX_RULES_FILE
-        and rules.read_text() == CODEX_MERGE_RULE
-    ):
-        return {}
-    return {CODEX_RULES_FILE: CODEX_MERGE_RULE}
+    from gitlab_merge import codex_rule_change as _codex_rule_change
+
+    return _codex_rule_change(root, CODEX_RULES_FILE, CODEX_MERGE_RULE)
 
 
 HOOK_FILES = {
@@ -619,13 +594,22 @@ def completion_notice(agent: str | None, output: str) -> JsonObject:
 
 
 def integrated_services(root: Path) -> list[str]:
+    import supabase_setup as sb
+    from forge import detect_forge
+    from source_scan import JAVASCRIPT
+
     patterns = {
         "Sentry": r"(?:from\s+['\"]@sentry/|require\(['\"]@sentry/|import\s+sentry_sdk|from\s+sentry_sdk\b|package:sentry(?:_flutter)?/)",
         "Appwrite": r"(?:from\s+['\"](?:node-)?appwrite['\"]|require\(['\"](?:node-)?appwrite['\"]|from\s+appwrite\b|import\s+appwrite\b|package:(?:dart_)?appwrite/)",
         "Dart": r"\b(?:import|export)\s+['\"](?:dart:|package:)",
     }
+    suffixes = {".py", ".dart", *JAVASCRIPT}
+    files = repository_files(root)
+    scopes = sb.supabase_deno_alias_scopes(root, files)
     found = {"Trello"} if (root / "trello.json").is_file() else set()
-    for path in repository_files(root):
+    if detect_forge(root) == "gitlab":
+        found.add("GitLab")
+    for path in files:
         relative = path.relative_to(root)
         if nonproduction_source(relative) or {".agents", ".claude", ".hooks"} & set(
             relative.parts
@@ -635,20 +619,15 @@ def integrated_services(root: Path) -> list[str]:
             found.add("Dart")
         if path.name in {"appwrite.json", "appwrite.config.json"}:
             found.add("Appwrite")
-        if path.suffix in {
-            ".py",
-            ".js",
-            ".jsx",
-            ".ts",
-            ".tsx",
-            ".dart",
-            ".mjs",
-            ".cjs",
-        }:
+        if sb.is_supabase_config(relative):
+            found.add("Supabase")
+        if path.suffix in suffixes:
             source = path.read_text(errors="replace")
             found.update(
                 name for name, pattern in patterns.items() if re.search(pattern, source)
             )
+            if sb.uses_supabase(source, path.suffix, sb.deno_aliases_for(path, scopes)):
+                found.add("Supabase")
     return sorted(found)
 
 
@@ -839,7 +818,7 @@ def unchanged_notice(root: Path, notice: str) -> JsonObject:
 def completion(root: Path, payload: JsonObject, agent: str | None = None) -> JsonObject:
     from plans import planning_feedback, planning_only
     from project_files import background
-    from settings_merge import paused_turn
+    from settings_merge import paused_turn, planning_clear, planning_hold
 
     if (paused := paused_turn(payload)) is not None:
         return paused
@@ -864,12 +843,10 @@ def completion(root: Path, payload: JsonObject, agent: str | None = None) -> Jso
         )
         notice, unfinished = planning_feedback(root, set(changed.splitlines()))
         if unfinished:
-            return {
-                "decision": "block",
-                "systemMessage": notice,
-                "reason": notice
-                + ". Only authorized planning/verification; ask real blockers. No authority to implement, expand scope or edit read-only work → report + stop.",
-            }
+            only = planning_only(root, set(changed.splitlines()))
+            held = planning_hold(state, notice, (base, current), only)
+            return held if "decision" in held else with_freshness(root, held)
+        planning_clear(state)
         if not changed.strip() and recorded:
             return unchanged_notice(root, notice)
         if notice and planning_only(root, set(changed.splitlines())):
@@ -972,7 +949,9 @@ def handle_event(root: Path, event: str, agent: str) -> int:
         elif agent == "agy" and payload.get("parentConversationId"):
             output = {"injectSteps": []}
         else:
-            message = session_context(root, payload)
+            from models import session_note
+
+            message = session_context(root, payload) + session_note(root, agent)
             # Codex loads AGENTS.override.md natively; Claude and Antigravity load AGENTS.md.
             if agent in {"claude", "agy"} and (root / "AGENTS.override.md").is_file():
                 message += "\nProject rules also in AGENTS.override.md → read it now + follow it."

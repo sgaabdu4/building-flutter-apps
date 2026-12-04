@@ -4,7 +4,6 @@ import fcntl
 import json
 import shlex
 import subprocess
-import tempfile
 from pathlib import Path
 
 from gate_config import SOURCE_FILE, JsonValue
@@ -15,6 +14,7 @@ from update_runner import (
     UPDATE_BRANCH,
     UPDATE_COMMAND,
     branch_current,
+    candidate_worktree,
     fetch_base,
     installed_revision,
     landed,
@@ -213,29 +213,8 @@ def load_refusal(tree: Path) -> str | None:
 
 
 def tip_refusal(root: Path) -> str | None:
-    with tempfile.TemporaryDirectory(prefix="hard-eng-update-") as temporary:
-        tip = Path(temporary) / "candidate"
-        subprocess.run(
-            [
-                "git",
-                "worktree",
-                "add",
-                "--quiet",
-                "--detach",
-                str(tip),
-                f"refs/heads/{UPDATE_BRANCH}",
-            ],
-            cwd=root,
-            check=True,
-        )
-        try:
-            return load_refusal(tip)
-        finally:
-            subprocess.run(
-                ["git", "worktree", "remove", "--force", str(tip)],
-                cwd=root,
-                check=False,
-            )
+    with candidate_worktree(root, f"refs/heads/{UPDATE_BRANCH}") as tip:
+        return load_refusal(tip)
 
 
 def fix_steps(root: Path) -> str:
@@ -247,13 +226,16 @@ def fix_steps(root: Path) -> str:
         where = f"in its own worktree (`git worktree add {path} {UPDATE_BRANCH}`)"
     return (
         f"Fix its checks on branch {UPDATE_BRANCH} {where}, commit there, then run "
-        f"`{UPDATE_COMMAND}` from that worktree to push the fix. Once it merges, remove that "
-        "worktree so the next update can move the branch."
+        f"`{UPDATE_COMMAND}` from that worktree to push the fix. Once it merges, the next update "
+        "detaches that worktree when it is clean, so the branch can move."
     )
 
 
 def next_step(root: Path) -> str:
     """What to do about a stale install before shipping, from the remote base and the update PR."""
+    from forge import detect_forge
+
+    is_gitlab = detect_forge(root) == "gitlab"
     try:
         base = update_base(root)
         landed = revision_at(root, fetch_base(root, base))
@@ -262,7 +244,13 @@ def next_step(root: Path) -> str:
                 f"The update is already on {base}: run `git fetch origin {base}` and rebase this "
                 f"branch on origin/{base}, then continue."
             )
-        pull = open_pull(root)
+        if is_gitlab:
+            from gitlab_tools import gitlab_mr_check_state, gitlab_open_mr
+
+            mr = gitlab_open_mr(root, UPDATE_BRANCH)
+            pull = {"url": mr.get("web_url"), "_mr": mr} if mr is not None else None
+        else:
+            pull = open_pull(root)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return f"The update PR could not be read ({error}); run `{UPDATE_COMMAND}`."
     if pull is None:
@@ -272,7 +260,17 @@ def next_step(root: Path) -> str:
             f"merge request is denied, run `{UPDATE_COMMAND} --no-merge` and give the user "
             "the merge command it prints once the checks pass."
         )
-    if check_state(pull) == "failing":
+    if is_gitlab:
+        from gitlab_tools import gitlab_mr_check_state
+
+        mr_obj = pull["_mr"]
+        failing = (
+            isinstance(mr_obj, dict)
+            and gitlab_mr_check_state(root, mr_obj) == "failing"
+        )
+    else:
+        failing = check_state(pull) == "failing"
+    if failing:
         return f"The Hard Eng update PR {pull.get('url')} is failing: fix it first. {fix_steps(root)}"
     return (
         f"The Hard Eng update PR {pull.get('url')} merges once its checks pass: wait for them, run "
@@ -287,6 +285,14 @@ def git_lines(root: Path, *args: str) -> list[str] | None:
     return done.stdout.splitlines() if done.returncode == 0 else None
 
 
+def pushes_to_fetch_url(root: Path) -> bool:
+    """Whether every push of origin goes to the one URL that a fetch of origin reads."""
+    destinations = git_lines(root, "remote", "get-url", "--all", "--push", "origin")
+    return bool(destinations) and destinations == git_lines(
+        root, "remote", "get-url", "origin"
+    )
+
+
 def generated_commits(lines: list[str]) -> list[tuple[str, list[str]]]:
     """Each commit's subject and changed files from one `git log --name-only` listing."""
     commits = []
@@ -296,8 +302,8 @@ def generated_commits(lines: list[str]) -> list[tuple[str, list[str]]]:
     return commits
 
 
-def replaceable_remote(root: Path, base: str) -> str | None:
-    """The remote update tip to lease against, or None after refusing to overwrite someone's fix."""
+def replaceable_remote(root: Path, base: str) -> tuple[str | None, bool]:
+    """The remote update tip to lease against (None after refusing to overwrite someone's fix), and whether a fetch just read it."""
     tracking = f"+refs/heads/{UPDATE_BRANCH}:refs/remotes/origin/{UPDATE_BRANCH}"
     fetched = subprocess.run(
         ["git", "fetch", "--quiet", "origin", tracking], cwd=root, check=False
@@ -308,7 +314,12 @@ def replaceable_remote(root: Path, base: str) -> str | None:
         and git_lines(root, "ls-remote", "--heads", "origin", UPDATE_BRANCH) == []
     ):
         git_lines(root, "update-ref", "-d", remote)
-        return ""
+        return "", False
+    lease = update_lease(root, base, remote)
+    return lease, fetched.returncode == 0
+
+
+def update_lease(root: Path, base: str, remote: str) -> str | None:
     tip = git_lines(root, "rev-parse", "--verify", "--quiet", remote)
     if not tip:
         return ""
@@ -353,13 +364,13 @@ def replaceable_remote(root: Path, base: str) -> str | None:
     return None
 
 
-def push_lease(root: Path, base: str, check_tip: bool) -> str | None:
+def push_lease(root: Path, base: str, check_tip: bool) -> tuple[str | None, bool]:
     if check_tip and (refusal := tip_refusal(root)) is not None:
         print(
             f"The new release cannot load the checks of this project on {UPDATE_BRANCH}: "
             f"{refusal}. {fix_steps(root)}"
         )
-        return None
+        return None, False
     return replaceable_remote(root, base)
 
 
@@ -409,6 +420,47 @@ def wait_for_running_update(root: Path) -> None:
         fcntl.flock(handle, fcntl.LOCK_SH)
 
 
+def push_lines(root: Path, expected: str) -> tuple[bool, bool]:
+    """Push the update branch, showing each line as it comes; say whether it passed and whether the pre-push check named a signal stop."""
+    from ship_actions import STOP_MARK
+
+    push = subprocess.Popen(
+        ["git", "push", expected, "origin", UPDATE_BRANCH],
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    stopped = False
+    for line in push.stdout or ():
+        print(line, end="", flush=True)
+        stopped = stopped or STOP_MARK in line
+    return push.wait() == 0, stopped
+
+
+def failed_push(stopped: bool) -> int:
+    """Say what a failed push of the update branch means; a stop by a signal is no fault."""
+    if stopped:
+        print(
+            f"The push of {UPDATE_BRANCH} was stopped by a signal. The stop is not a "
+            "fault in the project. Fix any other failure printed above, then run "
+            f"`{UPDATE_COMMAND}` again."
+        )
+        return 1
+    print(
+        f"The push of {UPDATE_BRANCH} failed; the lines above give the reason. "
+        "If the output says the check was stopped before it finished, the stop is "
+        "not a fault, and neither is a gate that the stop ended: fix any other "
+        f"failure printed above, then run `{UPDATE_COMMAND}` again. If a failing "
+        "check is printed above with no stop line, the new release found a fault "
+        f"in this project: fix it on the branch {UPDATE_BRANCH} in its own "
+        f"worktree, as its own commit, then run `{UPDATE_COMMAND}` again. If no "
+        "failing check is printed, the project is not at fault: run "
+        f"`{UPDATE_COMMAND}` again."
+    )
+    return 1
+
+
 def publish(root: Path, merge: bool = True) -> int:
     wait_for_running_update(root)
     base = update_base(root)
@@ -444,7 +496,7 @@ def publish(root: Path, merge: bool = True) -> int:
         and not landed(root, tip, branch)
         and (
             git_lines(root, "merge-base", "--is-ancestor", tip, branch) is not None
-            or open_pull(root) is not None
+            or _has_open_update(root, base)
         )
     )
     if revision is None or (revision == current and not repair):
@@ -452,27 +504,48 @@ def publish(root: Path, merge: bool = True) -> int:
             f"Nothing to publish: Hard Eng is current on {base}. Last update result: {last_result(root)}"
         )
         return 0
-    lease = push_lease(root, base, revision != current)
+    lease, fetched = push_lease(root, base, revision != current)
     if lease is None:
         return 1
-    expected = f"--force-with-lease=refs/heads/{UPDATE_BRANCH}:{lease}"
-    pushed = subprocess.run(
-        ["git", "push", expected, "origin", UPDATE_BRANCH], cwd=root, check=False
-    )
-    if pushed.returncode:
-        print(
-            f"The push of {UPDATE_BRANCH} failed; the lines above give the reason. "
-            "If the output says the check was stopped before it finished, the stop is "
-            "not a fault, and neither is a gate that the stop ended: fix any other "
-            f"failure printed above, then run `{UPDATE_COMMAND}` again. If a failing "
-            "check is printed above with no stop line, the new release found a fault "
-            f"in this project: fix it on the branch {UPDATE_BRANCH} in its own "
-            f"worktree, as its own commit, then run `{UPDATE_COMMAND}` again. If no "
-            "failing check is printed, the project is not at fault: run "
-            f"`{UPDATE_COMMAND}` again."
-        )
-        return 1
+    if not (
+        fetched
+        and [lease] == git_lines(root, "rev-parse", branch)
+        and pushes_to_fetch_url(root)
+    ):
+        expected = f"--force-with-lease=refs/heads/{UPDATE_BRANCH}:{lease}"
+        pushed_ok, stopped = push_lines(root, expected)
+        if not pushed_ok:
+            return failed_push(stopped)
     title = REPAIR_TITLE if repair else f"Update Hard Eng to {revision[:12]}"
+    return _publish_pull_request(root, base, title, merge)
+
+
+def _has_open_update(root: Path, base: str) -> bool:
+    from forge import detect_forge
+
+    if detect_forge(root) == "gitlab":
+        from gitlab_tools import gitlab_open_mr
+
+        return gitlab_open_mr(root, UPDATE_BRANCH, base) is not None
+    return open_pull(root) is not None
+
+
+def _publish_pull_request(root: Path, base: str, title: str, merge: bool) -> int:
+    from forge import detect_forge
+
+    if detect_forge(root) == "gitlab":
+        from gitlab_tools import gitlab_publish_mr
+
+        return gitlab_publish_mr(
+            root,
+            base,
+            UPDATE_BRANCH,
+            title,
+            BODY,
+            merge,
+            fix_steps(root),
+            UPDATE_COMMAND,
+        )
     pull = open_pull(root)
     if pull is None:
         created = gh(

@@ -1,5 +1,6 @@
 """Run current-files scans without ignored build output."""
 
+import errno
 import os
 import re
 import shutil
@@ -8,9 +9,11 @@ import tempfile
 from pathlib import Path
 from typing import IO
 
-from gate_config import Group
+from gate_config import Gate, Group
 from process_group import run_in_group
 from project_files import GIT_LISTING
+
+FALLBACK_ERRNOS = frozenset({errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EACCES})
 
 TOOL_VARIABLES = re.compile(
     r"GITLEAKS_CONFIG(?:_TOML)?|FALLOW_\w+|CARGO_ALIAS_\w+|CLIPPY_CONF_DIR|SHELLCHECK_OPTS"
@@ -84,6 +87,7 @@ class ScanCache:
     def __init__(self) -> None:
         self.listings: dict[Path, list[Path]] = {}
         self.tracked: dict[Path, set[str]] = {}
+        self.linkable = True
 
     def paths(self, root: Path) -> list[Path]:
         if root not in self.listings:
@@ -203,15 +207,27 @@ def validate_current_files_gate(role: object, command: list[str]) -> None:
 
 
 def copy_link_target(
-    source: Path, target: Path, ancestors: frozenset[Path], cache: ScanCache
+    source: Path,
+    target: Path,
+    ancestors: frozenset[Path],
+    cache: ScanCache,
+    *,
+    from_symlink: bool = False,
 ) -> None:
-    """Copy a safe tracked alias without preserving an executable link."""
+    """Copy a safe tracked alias without preserving an executable link; hardlink regular files when supported."""
     if source.is_dir():
         copy_scan_tree(source, target, ancestors, cache)
         return
     if not source.is_file():
         raise ValueError(f"Scan source is not a regular file: {source}")
     target.parent.mkdir(parents=True, exist_ok=True)
+    if not from_symlink and cache.linkable and not source.is_symlink():
+        try:
+            os.link(source, target)
+            return
+        except OSError as error:
+            if error.errno in FALLBACK_ERRNOS:
+                cache.linkable = False
     shutil.copy2(source, target)
 
 
@@ -234,7 +250,7 @@ def copy_scan_entry(
     if entry.is_symlink():
         if source.is_file() and not cache.is_tracked(source):
             return
-        copy_link_target(source, target, ancestors, cache)
+        copy_link_target(source, target, ancestors, cache, from_symlink=True)
         return
     if source.is_dir():
         if not is_gitlink(root, relative_path):
@@ -343,6 +359,12 @@ def new_commits_command(
     ]
 
 
+ROLE_ENVIRONMENT = {
+    "freshness": {"POETRY_SOLVER_MIN_RELEASE_AGE": "2"},
+    "tests": {"TZ": "Pacific/Kiritimati"},
+}
+
+
 def run_gate_command(
     role: object,
     command: list[str],
@@ -355,8 +377,11 @@ def run_gate_command(
     if role == "secrets-files":
         return run_current_files(command, directory, timeout, stdout, stderr)
     environment = {**scan_environment(), "PNPM_CONFIG_DLX_CACHE_MAX_AGE": "0"}
-    if role == "freshness":
-        environment["POETRY_SOLVER_MIN_RELEASE_AGE"] = "2"
+    if command[:1] == ["uvx"]:
+        from tool_setup import scanner_uv_env
+
+        environment = scanner_uv_env(environment)
+    environment.update(ROLE_ENVIRONMENT.get(str(role), {}))
     with tempfile.TemporaryDirectory(prefix="hard-eng-gate-") as temporary:
         if role == "ci-security":
             from update import github_token
@@ -431,26 +456,140 @@ def zizmor_config(directory: Path, temporary: Path) -> str:
     return str(path)
 
 
+def _validated_history_group(
+    root: Path,
+    root_resolved: Path,
+    group: Group,
+    base: str | None,
+    report_paths: set[Path],
+) -> Group | None:
+    from gate_config import validate_gate
+
+    if (
+        not isinstance(group, dict)
+        or not isinstance(group.get("path"), str)
+        or not isinstance(group.get("checks"), list)
+    ):
+        raise TypeError("Each gate group must contain a path and checks list")
+    checks = [
+        gate
+        for gate in group["checks"]
+        if isinstance(gate, dict) and gate.get("role") == "secrets-history"
+    ]
+    if not checks:
+        return None
+    directory = (root / group["path"]).resolve()
+    if not directory.is_relative_to(root_resolved) or not directory.is_dir():
+        raise ValueError(
+            f"Gate directory must exist inside the project: {group['path']}"
+        )
+    rewrite_range = os.path.normpath(group["path"]) == "."
+    validated: list[Gate] = []
+    for gate in checks:
+        validate_gate(gate, directory, report_paths, group.get("language"))
+        command = (
+            new_commits_command(gate["command"], root, base)
+            if rewrite_range
+            else gate["command"]
+        )
+        validated.append({**gate, "command": command})
+    return {**group, "checks": validated}
+
+
+def _workflow_files(root: Path) -> list[Path]:
+    folder = root / ".github/workflows"
+    if not folder.is_dir():
+        return []
+    return [
+        path
+        for path in sorted(folder.iterdir())
+        if path.suffix in {".yml", ".yaml"} and path.is_file()
+    ]
+
+
+def _has_package_manifest(root: Path) -> bool:
+    from gate_config import LANGUAGES, package_manifests, regular_file
+
+    root_files = [root / name for name in LANGUAGES if regular_file(root / name)]
+    if root_files and package_manifests(root, root_files):
+        return True
+    if not (root / ".git").exists():
+        return False
+    patterns = [f"*{name}" for name in LANGUAGES]
+    listed = subprocess.run(
+        [*GIT_LISTING, "ls-files", "-z", "--cached", "--", *patterns],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listed.returncode != 0:
+        return True
+    files = [
+        root / name
+        for name in sorted(set(listed.stdout.split("\0")) - {""})
+        if Path(name).name in LANGUAGES and regular_file(root / name)
+    ]
+    return bool(files and package_manifests(root, files))
+
+
+def secret_history_groups(root: Path, base: str | None) -> list[Group]:
+    """Validate shared and secret-history gates without scanning every file in the repository."""
+    from dependency_graph import require_shared_roles
+    from gate_config import parse_config, validate_gate
+
+    config = parse_config((root / "hard-eng.gates.json").read_text())
+    if config.get("scan_git_history", True) is not True:
+        raise ValueError(
+            "HE-NO-SWITCH-OFF: The Git-history secret scan must stay on: remove scan_git_history "
+            "from hard-eng.gates.json. Move each history finding to an exact line in the root "
+            ".gitleaksignore (the full check judges each line), or fix it at its cause; never suppress."
+        )
+    if "shipping" in config:
+        from ci_jobs import load_checked_policy
+
+        load_checked_policy(root, config)
+    report_paths: set[Path] = set()
+    root_resolved = root.resolve()
+    for gate in config["shared"]:
+        validate_gate(gate, root_resolved, report_paths, check_excludes=False)
+    shared_roles = {gate.get("role") for gate in config["shared"]}
+    secrets = bool(config["packages"]) or (
+        not ({"secrets-files", "secrets-history"} <= shared_roles)
+        and _has_package_manifest(root)
+    )
+    require_shared_roles(root, config, _workflow_files(root), secrets=secrets)
+    shared_history: list[Gate] = [
+        {**gate, "command": new_commits_command(gate["command"], root, base)}
+        for gate in config["shared"]
+        if gate.get("role") == "secrets-history"
+    ]
+    groups: list[Group] = [
+        validated
+        for group in config["packages"]
+        if (
+            validated := _validated_history_group(
+                root, root_resolved, group, base, report_paths
+            )
+        )
+        is not None
+    ]
+    if shared_history:
+        groups.append({"path": ".", "checks": shared_history})
+    return groups
+
+
 def commit_secret_scan(root: Path, base: str | None, timeout: float) -> int:
     """Only the secret scan of the commits since base: the part of a push that CI cannot do, as it starts after the push."""
     from ci_setup import push_base, require_ci_base
-    from gate_config import load_groups
     from gate_runner import run_gates
     from tool_setup import provision_tools
 
     require_ci_base(base, root)
     base = push_base(root, base)
-    groups: list[Group] = [
-        {
-            **group,
-            "checks": [
-                g for g in group["checks"] if g.get("role") == "secrets-history"
-            ],
-        }
-        for group in load_groups(root, base)
-    ]
+    groups = secret_history_groups(root, base)
     if not any(group["checks"] for group in groups):
         print("Hard Eng: the commit secret scan did not run; no secrets-history gate.")
         return 1
-    provision_tools(root, groups, timeout)
+    provision_tools(root, groups, timeout, offline=os.environ.get("CI") != "true")
     return int(run_gates(groups, timeout, None) is not False)

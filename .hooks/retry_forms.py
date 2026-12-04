@@ -71,12 +71,14 @@ PYTEST_TABLES = frozenset(
 )
 COMMANDS = re.compile(
     r'"(--retry|--retries|--reruns)(?:"|=(?!0")[^"]*")|(-retry-tests-on-failure)'
-    r"|\b(?:vitest|playwright|jest|bun test|pytest)\b[^\n]*?(--retry|--retries|--reruns)\b(?![ =]+0\b)"
+    r"|\b(?:vitest|playwright|jest|bun test|deno test|pytest)\b[^\n]*?(--retry|--retries|--reruns)\b(?![ =]+0\b)"
     r"|(?i:(retryonfailure))"
 )
 BY_NAME = {
     "hard-eng.gates.json": COMMANDS,
     "package.json": COMMANDS,
+    "deno.json": COMMANDS,
+    "deno.jsonc": COMMANDS,
     "bunfig.toml": KEYS,
     "dart_test.yaml": KEYS,
     **dict.fromkeys(PYTEST_FILES, PYTEST_SETTINGS),

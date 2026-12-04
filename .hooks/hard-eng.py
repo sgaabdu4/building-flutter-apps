@@ -13,11 +13,11 @@ if sys.version_info < PYTHON_FLOOR:
     if event == ["stop"]:
         d = json.load(sys.stdin)
         skip = True in (d.get("stop_hook_active"), d.get("continuationActive"))
-        if agy and (d.get("parentConversationId") or d.get("fullyIdle") is False):
-            skip = True
-        skip = skip or (agy and d.get("terminationReason") == "USER_CANCELED")
+        skip = skip or (type(d.get("executionNum")) is int and d["executionNum"] > 0)
+        off = d.get("parentConversationId") or d.get("fullyIdle") is False
+        off = off or d.get("terminationReason") == "USER_CANCELED"
         block = {"decision": "continue" if agy else "block", "reason": refusal}
-        print(json.dumps(({} if agy else msg) if skip else block))
+        print(json.dumps(({} if agy else msg) if skip or (agy and off) else block))
     elif event == ["session"]:
         print(json.dumps({"injectSteps": [{"systemMessage": msg}]} if agy else msg))
     else:

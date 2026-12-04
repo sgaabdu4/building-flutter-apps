@@ -271,12 +271,16 @@ def native_lines(directory: Path) -> list[tuple[str, list[str]]]:
 def named_in_native_files(directory: Path) -> Callable[[str], bool]:
     """A check that a package is used through a real dependency form (a pod, a Swift package, a Gradle project, a manifest value or a Capacitor plugin key) in a platform folder or the Capacitor config, where a package can be used without a JavaScript import."""
     files = native_lines(directory)
+    forms = tuple(dict.fromkeys(form for form, _ in files))
 
     def used(package: str) -> bool:
-        for name in (package, NATIVE_TWINS.get(package, package)):
+        for name in dict.fromkeys((package, NATIVE_TWINS.get(package, package))):
             word = WHOLE.format(re.escape(name))
+            compiled = {
+                form: re.compile(form.replace("{name}", word)) for form in forms
+            }
             for form, lines in files:
-                regex = re.compile(form.replace("{name}", word))
+                regex = compiled[form]
                 if any(regex.search(line) for line in lines):
                     return True
         return False

@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Callable
+from pathlib import Path
 
 import plans
 
@@ -9,7 +10,7 @@ RUN_LINE = re.compile(r"(Required|Passed|Delivery|N/A) — (\S.*)")
 NO_EVIDENCE = re.compile(r"(?i)^(pending|none|blocked|n/a)\b")
 DEPLOY_TARGET = re.compile(r"(?im)^\s*(?:[-*+]\s+)?Delivery target:\s*Deploy\s*$")
 SERVICE_FIRST = re.compile(r"[^:]*\S: \S")
-USER_SKIP = re.compile(r"(?i)user, [^:]*\S: \S")
+USER_SKIP = re.compile(r"(?i)user, (?:[^:]|:(?=\S))*?\S: \S")
 ONLY_PLACEHOLDER = re.compile(r"(?i)(?:pending|none|blocked|n/a)\W*")
 NOT_REAL = re.compile(
     r"(?i)\b(?:fakes?|faked|mocks?|mocked|stubs?|stubbed|test doubles?|in-memory)\b"
@@ -87,4 +88,107 @@ def run_errors(
     except ValueError as error:
         if age is None or age():
             errors.append(f"Verification: {error}; {REAL_HELP} (HE-REAL-SERVICE-RUN)")
+    return errors
+
+
+UX_IMAGE = re.compile(r"!\[[^\]\n]*\]\((\S[^)\n]*)\)")
+
+
+def _try_field(content: str, name: str, errors: list[str]) -> str | None:
+    try:
+        return plans.field(content, name)
+    except ValueError as error:
+        errors.append(str(error))
+        return None
+
+
+def ux_proof_errors(
+    content: str,
+    *,
+    legacy: bool = False,
+    age: Callable[[], bool] | None = None,
+    plan: Path | None = None,
+) -> list[str]:
+    if plans.NOT_APPLICABLE_WITH_REASON.fullmatch(content.strip()):
+        return []
+    errors: list[str] = []
+    plans._collect(errors, lambda: plans.proof(content, {"Passed"}))
+    if not UX_IMAGE.search(content):
+        errors.append(
+            "UX evidence needs a Markdown image reference to the rendered proposal"
+        )
+    if legacy and not plans.SURFACE_FIELD.search(content):
+        return errors
+    surface = _try_field(content, "Surface", errors)
+    if surface is not None and not plans.SURFACE_VALUE.fullmatch(surface):
+        errors.append(
+            "UX Surface needs Existing, New or Mock — actual screen or design-system owner"
+        )
+    before = _try_field(content, "Before", errors)
+    baseline = UX_IMAGE.fullmatch(before) if before is not None else None
+    if (
+        before is not None
+        and baseline is None
+        and not (
+            (surface or "").startswith(("New — ", "Mock — "))
+            and plans.NOT_APPLICABLE_WITH_TEXT.fullmatch(before)
+        )
+    ):
+        errors.append(
+            "UX Before needs the actual baseline image; only a new app or design-system mock may explain its absence"
+        )
+    proposed_raw = _try_field(content, "Proposed", errors)
+    proposed = UX_IMAGE.fullmatch(proposed_raw) if proposed_raw is not None else None
+    if proposed_raw is not None and proposed is None:
+        errors.append("UX Proposed needs a Markdown image of the rendered proposal")
+    if baseline and proposed and baseline[1] == proposed[1]:
+        errors.append(
+            "A visible UX change needs distinct before and proposed image references"
+        )
+    for name in ("Capture", "Review"):
+        plans._collect(errors, lambda n=name: plans.evidence_field(content, n))
+    if not legacy:
+        plans._collect(errors, lambda: plans.judged_plan_controls(content, plan, age))
+        plans._collect(errors, lambda: plans.judged_rules(content, age))
+    return errors
+
+
+def active_plan_errors(
+    path: Path,
+    content: str,
+    sections: dict[str, str],
+    status: str,
+    *,
+    changed: bool,
+) -> list[str]:
+    errors: list[str] = []
+    if decisions := sections.get("Decisions + authorization", "").strip():
+        try:
+            if not plans.no_blockers(plans.field(decisions, "Blockers")):
+                errors.append("ready/complete plan has unresolved Blockers")
+        except ValueError as error:
+            errors.append(str(error))
+    legacy = status == "Complete" and not changed
+    asked: list[bool] = []
+
+    def age() -> bool:
+        asked[:] = asked or [plans.touched_since_update(path)]
+        return asked[0]
+
+    soft = age if status == "Complete" else None
+    errors.extend(
+        plans.readiness_errors(sections, status, legacy=legacy, age=soft, plan=path)
+    )
+    errors.extend(
+        plans.newer_fields(sections, status, legacy=legacy, changed=changed, age=soft)
+    )
+    if status == "Complete":
+        if any(
+            marker.lower() != "x" for marker in plans.CHECKBOX_LABEL.findall(content)
+        ):
+            errors.append("complete plan has unchecked requirements")
+        if verification := sections.get("Verification", "").strip():
+            plans._collect(
+                errors, lambda: plans.proof(verification, {"Passed"}), "Verification: "
+            )
     return errors

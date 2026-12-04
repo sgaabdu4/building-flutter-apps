@@ -17,6 +17,7 @@ from gate_config import SOURCE_FILE, load_groups, repository_files
 from local_edits import refusal_reason
 from mcp_setup import retired_settings
 from project_files import keep, tell_once
+from project_files import replace_file as atomic_replace_file
 from release_history import StaleRelease, ordered
 from submodules import update_submodules
 from update_runner import (
@@ -60,11 +61,13 @@ def github_response(endpoint: str, headers: dict[str, str]) -> bytes:
     import urllib.error
     import urllib.request
 
+    import https_open
+
     auth = {"Authorization": f"Bearer {token}"} if (token := github_token()) else {}
     url = f"https://api.github.com/{endpoint}"
     request = urllib.request.Request(url, headers={**headers, **auth})
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with https_open.open_https(request, timeout=30) as response:
             return response.read()
     except http.client.HTTPException as error:
         raise OSError(f"GitHub response for {endpoint} was cut short") from error
@@ -238,6 +241,7 @@ def scaffold_files(source: Path) -> set[str]:
                 "*.py",
                 "ruff.toml",
                 "dart_declarations.pubspec.*",
+                "doc_starters.txt",
                 "text_walls.*",
                 "untrusted-input.d.ts",
             )
@@ -255,6 +259,7 @@ def scaffold_files(source: Path) -> set[str]:
             str(path.relative_to(source))
             for pattern in (
                 ".agents/biome.json",
+                ".agents/models.json",
                 ".claude/rules/*.md",
                 ".claude/output-styles/*.md",
                 ".claude/output-styles/biome.json",
@@ -342,19 +347,8 @@ def update_plan(
     }
     skills = {path.name for path in (source / ".agents/skills").iterdir()}
     unused = skills - {Path(name).name for name in plan["links"]}
-    for name in scaffold_files(previous) - without_skills(
-        scaffold_files(source), unused
-    ):
-        target = root / name
-        if target.exists():
-            if not replace and (
-                target.is_symlink()
-                or target.read_bytes() != (previous / name).read_bytes()
-            ):
-                raise ValueError(
-                    f"Local scaffold edit in {name}; preserve it and ask before updating"
-                )
-            changes[name] = None
+    from update_drops import dropped
+
     links: dict[str, str | None] = {
         name: target
         for name, target in plan["links"].items()
@@ -364,13 +358,17 @@ def update_plan(
         parent = retired_parent(root, name)
         if parent is not None:
             links[parent.relative_to(root).as_posix()] = None
+    gone = scaffold_files(previous) - without_skills(scaffold_files(source), unused)
+    retiring = {name for name, target in links.items() if target is None}
+    changes.update(dropped(root, previous, gone, replace, retiring))
     removed_skills = {path.name for path in (previous / ".agents/skills").iterdir()} - (
         skills - unused
     )
     for skill in removed_skills:
         name = ".claude/skills/" + skill
         link = root / name
-        if link.is_symlink() and link.resolve() == root / ".agents/skills" / skill:
+        own = root.resolve() / ".agents/skills" / skill
+        if link.is_symlink() and link.resolve() == own:
             links[name] = None
         elif link.exists() or link.is_symlink():
             raise ValueError(f"Local skill link differs: {name}")
@@ -595,19 +593,8 @@ def write_changes(root: Path, changes: dict[str, str | None]) -> None:
 
 
 def replace_file(target: Path, content: bytes) -> None:
-    """Swap in the whole file, so a write is never partial."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target.is_symlink():
-        target.write_bytes(content)
-        return
-    pending = target.with_name(target.name + ".hard-eng-pending")
-    try:
-        pending.write_bytes(content)
-        if target.exists():
-            shutil.copymode(target, pending)
-        pending.replace(target)
-    finally:
-        pending.unlink(missing_ok=True)
+    """Swap in the whole file atomically via mkstemp while preserving symlinks."""
+    atomic_replace_file(target, content, follow_symlink=True)
 
 
 def write_links(root: Path, links: dict[str, str | None]) -> None:
@@ -698,8 +685,7 @@ def repair_installation(root: Path, previous: str) -> str:
         and (
             not (root / name).exists()
             or retired_parent(root, name)
-            or name in RULE_FILES
-            or name in {"hard-eng.gates.json", ".github/workflows/hard-eng.yml"}
+            or name in REPAIR_FILES
             or name == SOURCE_FILE
             and '"skills"' in (root / name).read_text(errors="replace")
             or any(old in (root / name).read_text(errors="replace") for old in retired)
@@ -810,12 +796,19 @@ def install_revision(root: Path, source: Path, old: Path, revision: str) -> str:
 
 
 RULE_FILES = {"AGENTS.md", "CLAUDE.md", "AGENTS.override.md"}
+REPAIR_FILES = RULE_FILES | {
+    "hard-eng.gates.json",
+    ".github/workflows/hard-eng.yml",
+    ".gitlab-ci.yml",
+    agent_hooks.CODEX_RULES_FILE,
+}
 INSTALLED_FILES = {
     SOURCE_FILE,
     *RULE_FILES,
     ".husky/pre-push",
     ".github/workflows/hard-eng.yml",
     ".github/workflows/pr-text.yml",
+    ".gitlab-ci.yml",
     *agent_hooks.HOOK_FILES.values(),
     agent_hooks.CODEX_RULES_FILE,
 }
@@ -823,7 +816,10 @@ INSTALLED_FILES = {
 
 def maybe_installed(name: str) -> bool:
     """A path a Hard Eng update can write, checked before any network proof."""
-    return name in INSTALLED_FILES | {".agents/biome.json"} or name.startswith(
+    return name in INSTALLED_FILES | {
+        ".agents/biome.json",
+        ".agents/models.json",
+    } or name.startswith(
         (
             ".hooks/",
             ".agents/skills/",
@@ -938,9 +934,13 @@ def release_installed(
     return True
 
 
-def check_scaffold_update(root: Path, base: str, *, sources: bool = True) -> bool:
+def check_scaffold_update(
+    root: Path, base: str, *, sources: bool = True, rules_proven: bool = True
+) -> bool:
     found = update_in_diff(root, base)
     if found is None or not all(maybe_installed(name) for name in found[2]):
+        return False
+    if not rules_proven and found[2] & RULE_FILES:
         return False
     revision, previous, names = found
     if not verified_revision(revision):

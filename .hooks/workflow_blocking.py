@@ -1,7 +1,7 @@
 """The Hard Eng workflow must block: each step that calls the hooks is a generated one, and nothing in its job turns a failure into a pass."""
 
 import re
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 TOOLS = r'(?:bun x --package="\$MISE_PACKAGE" mise|"\$\{mise_command\[@\]\}")'
 CHECK_COMMAND = (
@@ -37,7 +37,9 @@ GENERATED_LINES = [
     )
 ]
 STEP_IF = re.compile(
-    r"steps\.impact\.outputs\.docs_only (?:==|!=) 'true'(?: && needs\.[\w-]+\.result == '(?:skipped|success)')?"
+    r"(?:steps\.impact\.outputs\.proven != 'true' && )?"
+    r"steps\.impact\.outputs\.docs_only (?:==|!=) 'true'"
+    r"(?: && needs\.[\w-]+\.result == '(?:skipped|success)')?"
 )
 JOB_IF = re.compile(r"\$\{\{ !cancelled\(\) \}\}")
 APPLE_IF = re.compile(r"\$\{\{ needs\.impact\.outputs\.apple != 'false' \}\}")
@@ -63,9 +65,17 @@ TRIGGERS = {"pull_request", "workflow_call"}
 FIX = "the Hard Eng job and its check steps must be blocking and must be the steps that setup generates; restore the generated step or run setup again"
 
 
-def hard_eng_workflow(name: str) -> bool:
+def hard_eng_workflow(name: str, root: Path | None = None) -> bool:
     path = PurePosixPath(name)
-    return path.name == "hard-eng.yml" and ".github" in path.parts
+    if path.name == "hard-eng.yml" and ".github" in path.parts:
+        return True
+    if name != ".gitlab-ci.yml":
+        return False
+    if root is None:
+        return True
+    from forge import detect_forge
+
+    return detect_forge(root) == "gitlab"
 
 
 def step_hits(step: dict[str, object]) -> list[str]:
@@ -245,6 +255,14 @@ def step_findings(
 
 def workflow_hits(name: str, text: str) -> list[str]:
     """Findings for a Hard Eng workflow, read as YAML: only the steps that call the hooks and their job are judged."""
+    if name == ".gitlab-ci.yml":
+        from gitlab_ci import gitlab_workflow_hits
+
+        return gitlab_workflow_hits(name, text)
+    return _github_workflow_hits(name, text)
+
+
+def _github_workflow_hits(name: str, text: str) -> list[str]:
     try:
         import yaml
     except ImportError:

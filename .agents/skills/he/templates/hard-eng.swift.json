@@ -30,6 +30,7 @@
         {
           "name": "duplicates",
           "role": "duplicates",
+          "parallel": true,
           "command": [
             "jscpd",
             "Runner",
