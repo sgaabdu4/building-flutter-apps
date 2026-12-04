@@ -18,6 +18,7 @@ Signals = Crashlytics + FirebaseCrashlytics + Sentry + sentry_flutter + DSN + `C
 
 | Repository evidence                          | Action                                                                                                    |
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Hosted `environments/*.json` hold a Sentry DSN | Sentry = accepted provider; `Crash.init` reads the DSN + `environment` from that config; Crashlytics stays only as accepted dual reporting. |
 | Firebase Crashlytics only                    | Keep direct Firebase calls inside `Crash`; initialize Firebase once.                                      |
 | Sentry only                                  | Initialize with `SentryFlutter.init(..., appRunner: ...)`; `Crash.error` calls `Sentry.captureException`. |
 | Explicitly accepted dual reporting           | Initialize Firebase before Sentry; Sentry owns `appRunner`; each manual event reaches each provider once. |
