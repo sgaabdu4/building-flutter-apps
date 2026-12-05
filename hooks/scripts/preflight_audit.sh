@@ -434,7 +434,7 @@ if [[ -d "$FLUTTER_ROOT/lib" ]]; then
   [[ $COUNT -gt 0 ]] && add_violation "$COUNT inline date format pattern literal(s) found outside core/extensions/. Add a semantic DateTime extension getter or use a named pattern constant (Critical Rule 11)."
 fi
 
-# 4. dart analyze must exit 0, infos included (matches the Hard Eng gate)
+# 4. dart analyze must exit 0, infos included
 if command -v dart >/dev/null 2>&1; then
   ANALYZE_OUT=$(dart analyze --fatal-infos 2>&1)
   ANALYZE_EXIT=$?

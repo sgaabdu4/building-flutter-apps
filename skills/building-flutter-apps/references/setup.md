@@ -25,9 +25,9 @@ dart pub get
 dart analyze
 ```
 
-Then use the [Dart Decimate](dart-decimate.md) project path: an installed Hard
-Eng project runs `python3 .hooks/hard-eng.py check`; a standalone project with
-no established check runs the direct native command from its Git root.
+Then use the [Dart Decimate](dart-decimate.md) project path: a project with an
+established check uses it; a project with none runs the direct native command
+from its Git root.
 
 ## Extension template
 

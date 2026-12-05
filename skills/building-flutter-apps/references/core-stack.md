@@ -101,7 +101,7 @@ analyzer `14.4.0`, then runs `dart analyze --fatal-infos` with both plugins.
 Its deliberate probe requires a `flutter_skill_lints` `avoid_null_bang` diagnostic and a
 `riverpod_lint` `missing_provider_scope` diagnostic while rejecting
 `server.pluginError`. It removes the probe before the Flutter test and web
-build. Hard Eng's check of the analyzer exclusions must accept the options and refuse the old`app_localizations*.dart` glob. The Flutter test asserts that `go_router` builds a `MaterialPage` under
+build. The Flutter test asserts that `go_router` builds a `MaterialPage` under
 `MaterialApp.router` and that the generated localizations load.
 
 The fixture uses the top-level hosted plugin configuration without a local path
