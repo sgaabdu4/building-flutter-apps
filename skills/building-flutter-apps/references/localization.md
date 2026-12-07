@@ -28,9 +28,19 @@ Signals: gen-l10n, ARB, AppLocalizations, plural, select, l10n.yaml
 Add dependencies:
 
 ```bash
-flutter pub add flutter_localizations --sdk=flutter
 flutter pub add intl
 ```
+
+The Flutter version, and whether the app declares `material_ui`, decide where
+`flutter gen-l10n` imports `GlobalMaterialLocalizations` from:
+
+- Flutter 3.50.2 and later, app declares `material_ui`: gen-l10n imports from
+  `material_ui`. **MUST NOT** declare `flutter_localizations`; remove it if
+  present, for example after an upgrade from 3.50.1. Dart Decimate reports it
+  as an unused dependency.
+- Flutter 3.50.1 and earlier, or an app without `material_ui`: gen-l10n imports
+  from `flutter_localizations`. **MUST** add it with
+  `flutter pub add flutter_localizations --sdk=flutter`.
 
 Enable generation:
 
@@ -55,15 +65,18 @@ With the config above, generated output is `lib/l10n/app_localizations.dart`; im
 import 'package:my_app/l10n/app_localizations.dart';
 ```
 
-Generated output and `--fatal-infos`: on Flutter 3.50 and later `flutter
+Generated output and `--fatal-infos`: on Flutter 3.50.0 and 3.50.1 `flutter
 gen-l10n` writes `GlobalMaterialLocalizations` and `GlobalCupertinoLocalizations`
 from `flutter_localizations` into the main file `app_localizations.dart`, and the
 analyzer reports two `deprecated_member_use` infos there. gen-l10n has no option
-that avoids it. The per-language files (`app_localizations_en.dart` and the
-others) have no deprecated uses. Keep `dart analyze --fatal-infos` green by
-excluding only the main file, by its exact path (`lib/l10n/app_localizations.dart`
-by default; a project with `output-dir` or `output-localization-file` in
-`l10n.yaml` uses that path):
+that avoids it. Flutter 3.47.9 reports none. Flutter 3.50.2 and later report
+none when the app declares `material_ui`, and one without it. The per-language
+files (`app_localizations_en.dart` and the others) have no deprecated uses.
+Keep `dart analyze --fatal-infos` green by excluding only the main file, by its
+exact path (`lib/l10n/app_localizations.dart` by default; a project with
+`output-dir` or `output-localization-file` in `l10n.yaml` uses that path).
+Keep the exclude on every supported version, also where no info appears, so
+one `analysis_options.yaml` works on all of them:
 
 ```yaml
 analyzer:
@@ -74,8 +87,8 @@ analyzer:
 Do not use a glob such as `**/app_localizations*.dart` and do not add an ignore
 comment.
 
-The fixture runs `flutter gen-l10n` and `dart analyze --fatal-infos` on 3.47.9
-and 3.50.0.
+The fixture runs `flutter gen-l10n` and `dart analyze --fatal-infos` on 3.47.9,
+3.50.0 and 3.50.2.
 
 ## App Wiring
 
