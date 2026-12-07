@@ -12,7 +12,7 @@ The compatibility fixture requires Dart `>=3.13.0 <4.0.0` and Flutter
 `>=3.47.0`. It solves this application and generator family together:
 
 The fixture passes on Flutter 3.47.9 (the newest 3.47 patch) and on Flutter
-3.50.0; the floor is 3.47.0. This is a tested floor, not a floating "latest" policy. Projects below it must
+3.50.0 and 3.50.2; the floor is 3.47.0. This is a tested floor, not a floating "latest" policy. Projects below it must
 upgrade their SDK constraint, CI image, and local toolchain together; do not add
 legacy branches. Re-run the compatibility fixture before raising the floor.
 
