@@ -13,10 +13,10 @@ Signals: atomic design, atoms, molecules, organisms, design tokens, widget hiera
 
 ## Rules — NEVER Violate
 
-1. **MUST** use design tokens for ALL measurements — NEVER hardcode spacing, colors, radii, font sizes, icon sizes.
+1. **Use** design tokens for all measurements — never hardcode spacing, colors, radii, font sizes, icon sizes.
 2. **MUST** use `const` constructors on all atoms and molecules.
 3. **NEVER** use `ref.watch` or `ref.read` in atoms, molecules, organisms, or templates — provider access ONLY in screens/subscreens.
-4. **MUST** use `context.textTheme` and `context.colors` — NEVER raw `TextStyle()` or `Color()`.
+4. **Use** `context.textTheme` and `context.colors` — never raw `TextStyle()` or `Color()`.
 5. **MUST** place shared widgets in `core/widgets/`, feature-specific in `features/x/presentation/widgets/`.
 6. **MUST** promote widget to `core/widgets/` when 2+ features use it w/ no feature-specific logic.
 
@@ -33,7 +33,7 @@ Pages      →  Screens that compose templates and connect state
 
 ## Tokens
 
-NEVER hardcode color, spacing, radius, font size, icon size. MUST use token classes.
+Never hardcode color, spacing, radius, font size, icon size. Use token classes.
 
 ### Spacing
 
@@ -421,7 +421,7 @@ Pages compose templates w/ organisms. Connect state to layout here.
 
 - MUST be `ConsumerWidget` or `ConsumerStatefulWidget`
 - MUST watch providers via `ref.watch` w/ `.select()`
-- MUST compose templates + organisms — NEVER raw layout
+- Compose templates + organisms — never raw layout
 - MUST have one screen per route
 
 ### Example
@@ -500,7 +500,7 @@ section in [flutter-optimizations.md](flutter-optimizations.md#accessibility).
 
 ## Theming
 
-Every widget MUST read from theme. NEVER raw constants:
+Every widget must read from theme. Never raw constants:
 
 ```dart
 // WRONG

@@ -23,9 +23,9 @@ Flutter rendering/animations/slivers/isolates/app-size → see [flutter-optimiza
 
 1. **MUST** bind providers in the smallest screen/subscreen Consumer boundary and pass minimal immutable view data to reusable widgets.
 2. **MUST** use `.select()` for specific fields at provider-binding boundaries.
-3. **MUST** extract widget classes — NEVER helper methods (`_buildXxx()`).
+3. **Extract** widget classes — never helper methods (`_buildXxx()`).
 4. **MUST** use `const` constructors where possible.
-5. **MUST** use `ListView.builder` — NEVER `ListView(children: [...])` for dynamic lists.
+5. **Use** `ListView.builder` — never `ListView(children: [...])` for dynamic lists.
 6. **NEVER** expensive ops (sort/filter/map) in `build()` — use computed providers.
 7. **NEVER** declare top-level/global helper functions in widget/screen files. Put behavior on widget classes, `abstract final class` namespaces, computed providers, or notifiers. Lint: `widget_top_level_function_boundary`.
 8. **NEVER** put derived collection logic in widget-file `*Data` namespaces or private widget helpers (`List<T> _filtered...`, `Map<K, V> _itemsBy...`). Use computed providers/notifiers. Lint: `widget_derived_collection_logic`.

@@ -178,7 +178,7 @@ abstract final class ApiPaths {
 
 ### Domain Layer
 
-**MUST be pure Dart.** Allowed imports: `freezed_annotation` + `/domain/` paths only. NEVER `core/extensions/`, `package:flutter`, `dart:ui`. Enforced by `arch_domain_import` (ERROR). Models own behavior derived from own fields (see [freezed-sealed.md](freezed-sealed.md#rich-models)).
+**The domain layer must be pure Dart.** Allowed imports: `freezed_annotation` + `/domain/` paths only. Never `core/extensions/`, `package:flutter`, `dart:ui`. Enforced by `arch_domain_import` (ERROR). Models own behavior derived from own fields (see [freezed-sealed.md](freezed-sealed.md#rich-models)).
 
 Boundary integrity (all ERROR — see [value-objects.md](value-objects.md)):
 
@@ -216,7 +216,7 @@ Entities NEVER contain `fromJson`/`toJson`. Serialization = Data layer.
 
 ### Data Layer
 
-Models mirror entities, add serialization. Models own formatting: `toEntity()`, `toNameOnlyRequestBody()`, etc. MUST define `abstract interface class` for every datasource. Provider MUST return interface type, NEVER concrete class.
+Models mirror entities, add serialization. Models own formatting: `toEntity()`, `toNameOnlyRequestBody()`, etc. Define an `abstract interface class` for every datasource. The provider must return the interface type, never the concrete class.
 
 Backend identity contract rule:
 
@@ -303,7 +303,7 @@ class ProductRemoteDatasource implements IProductRemoteDatasource {
 
 ### Repository Layer
 
-MUST define `abstract interface class`. Constructor MUST take datasource interfaces, NEVER concrete types. Provider MUST return interface type.
+Define an `abstract interface class`. The constructor must take datasource interfaces, never concrete types. The provider must return the interface type.
 
 Cache fallback = offline `SocketException` (no network, DNS failure, refused connection) + non-empty cache only; any other failure propagates to the notifier ([exception owner](state-management-lifecycle.md#exception-ownership), [networking.md](networking.md) Read first 4).
 

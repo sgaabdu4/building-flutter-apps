@@ -16,14 +16,14 @@ Signals: Freezed, sealed class, @freezed, build.yaml, explicit_to_json, copyWith
 
 ## Rules — NEVER Violate
 
-1. **MUST** use `sealed class` with `@freezed` — NEVER `abstract class`.
+1. **Use** `sealed class` with `@freezed` — never `abstract class`.
 2. **MUST** add `const Entity._()` private constructor when adding methods or getters.
-3. **MUST** use `build.yaml` with `explicit_to_json: true` — NEVER per-class `@JsonSerializable(explicitToJson: true)`.
-4. **MUST** use Dart native `switch` expressions — NEVER Freezed `when`/`map`.
+3. **Use** `build.yaml` with `explicit_to_json: true` — never per-class `@JsonSerializable(explicitToJson: true)`.
+4. **Use** Dart native `switch` expressions — never Freezed `when`/`map`.
 5. **NEVER** use `@Freezed(toJson: true)` when `fromJson` factory exists — Freezed auto-generates `toJson`.
-6. **MUST** put `fromJson`/`toJson` ONLY on data models — NEVER on domain entities.
-7. **MUST** put Rich Model methods deriving from own fields on model — NEVER in repository.
-8. **MUST** put each Freezed declaration in its own Dart source file — NEVER define two `@freezed`/`@Freezed` classes in one file.
+6. **Put** `fromJson`/`toJson` only on data models — never on domain entities.
+7. **Put** Rich Model methods deriving from own fields on model — never in repository.
+8. **Put** each Freezed declaration in its own Dart source file — never define two `@freezed`/`@Freezed` classes in one file.
 9. **NEVER** use `@immutable` or `@unfreezed` for value/state classes — use `@freezed sealed class` instead.
 
 ## Setup
