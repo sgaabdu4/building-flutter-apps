@@ -16,14 +16,14 @@ Signals: mixin, ConnectivityMixin, RetryMixin, on ConsumerState, abstract interf
 
 0. **MUST extract shared behavior to a mixin the moment it appears in 2+ classes.** When the same code shows up in two notifiers, two widgets, or two services, stop copy-pasting and write a mixin. `mixin XxxMixin on Y` with the right `on` constraint. Suffix `Mixin`. Copy-paste sharing across notifiers / widgets / services is forbidden.
 
-1. **MUST** use `mixin` for reusable behavior across unrelated classes. NEVER inherit to share behavior without "is-a".
-2. **MUST** use `abstract interface class` for contracts (what class must do). MUST use `mixin` for capabilities (what class can do).
+1. **Use** `mixin` for reusable behavior across unrelated classes. Never inherit to share behavior without "is-a".
+2. **Use** `abstract interface class` for contracts (what class must do). Use `mixin` for capabilities (what class can do).
 3. **MUST** keep mixins small, focused — one capability per mixin (SRP).
 4. **MUST** suffix mixin names with `Mixin` (e.g., `LoggingMixin`, `ConnectivityMixin`).
 5. **MUST** use `on` clause when mixin needs `super` access or must restrict users (e.g., `mixin RouteAwareMixin on State`).
-6. **MUST NEVER** put mutable state fields in mixins — hidden side effects across unrelated classes. Pass state via ctor or method args.
-7. **MUST NEVER** use `mixin class` unless type needs both direct instantiation AND mixing in. Prefer pure `mixin`.
-8. **MUST** use `extension` for adding methods to types you don't own (e.g., `String`, `BuildContext`). NEVER mixin for this.
+6. **Never** put mutable state fields in mixins — hidden side effects across unrelated classes. Pass state via ctor or method args.
+7. **Never** use `mixin class` unless type needs both direct instantiation and mixing in. Prefer pure `mixin`.
+8. **Use** `extension` for adding methods to types you don't own (e.g., `String`, `BuildContext`). Never mixin for this.
 
 ## Quick Reference
 

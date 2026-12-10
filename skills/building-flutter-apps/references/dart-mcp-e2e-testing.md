@@ -24,8 +24,8 @@ Runtime E2E means real app behavior on a real simulator/device. Static review, s
 2. MUST run on the asked device class. iOS request means iOS simulator/device; Android request means Android emulator/device.
 3. MUST test the requested app entrypoint/config. Do not switch environments.
 4. MUST define actors, devices, accounts, and test data before running remote/shared-state flows.
-5. MUST use stable text, semantics, tooltips, or `ValueKey` selectors from the widget tree. NEVER coordinate-tap as the primary selector.
-6. MUST wait for semantic UI state or backend/source-of-truth state. NEVER rely on blind sleeps.
+5. Use stable text, semantics, tooltips, or `ValueKey` selectors from the widget tree. Never coordinate-tap as the primary selector.
+6. Wait for semantic UI state or backend/source-of-truth state. Never rely on blind sleeps.
 7. MUST capture logs after each major flow segment and after every failure.
 8. MUST run fail -> fix -> restart/relaunch -> rerun failed segment -> rerun downstream impacted segments.
 9. MUST verify source-of-truth state with an admin/API/CLI/read model when remote data is involved.
