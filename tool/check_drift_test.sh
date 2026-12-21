@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CHECKER="$SCRIPT_DIR/check_drift.sh"
 FIXTURE_DIR="$SCRIPT_DIR/test_fixtures"
 
