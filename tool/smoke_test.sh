@@ -3,7 +3,7 @@
 set -uo pipefail
 
 # Locate plugin root (the directory containing .claude-plugin/plugin.json)
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PLUGIN_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 if [[ ! -f "$PLUGIN_ROOT/.claude-plugin/plugin.json" ]]; then
   echo "✗ Cannot locate plugin root. Expected .claude-plugin/plugin.json at $PLUGIN_ROOT" >&2
