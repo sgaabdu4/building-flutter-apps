@@ -178,7 +178,7 @@ for eval_id, prompt_fragment in {
 build_reproducibility = (skill / "references/build-reproducibility.md").read_text()
 assert "Toolchain identity = resolved `DEVELOPER_DIR`/`xcode-select` path" in build_reproducibility
 windows_installer = (skill / "references/windows-installer-pipeline.md").read_text()
-assert "Audited scaffold baseline (2026-08-01) = `inno_bundle 0.11.2` + Inno Setup `7.0.2` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.1` + `actions/download-artifact 8.0.1`" in windows_installer
+assert "Audited scaffold baseline (2026-08-01) = `inno_bundle 0.11.2` + Inno Setup `7.0.2` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.2` + `actions/download-artifact 8.0.2`" in windows_installer
 assert "VCToolsRedistDir" in windows_installer
 assert "`msvcp140.dll` + `vcruntime140.dll` + `vcruntime140_1.dll`" in windows_installer
 assert "`inno_bundle` = candidate generator, not distribution proof" in windows_installer
@@ -300,8 +300,8 @@ assert "[0-9a-f]{40}" in workflow_asset
 assert "[0-9]{1,20}" in workflow_asset
 assert "[0-9]{0,8}" in workflow_asset
 assert workflow_asset.count("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1") == 3
-assert workflow_asset.count("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1") == 3
-assert workflow_asset.count("actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1") == 1
+assert workflow_asset.count("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2") == 3
+assert workflow_asset.count("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2") == 1
 assert "flutter build windows --release" not in workflow_asset
 assert "group: windows-installer-release" in workflow_asset
 assert "retention-days: 1" in workflow_asset
