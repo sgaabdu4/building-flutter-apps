@@ -139,7 +139,7 @@ for forbidden in ("dlls:", "token", "secret", "project_id", "database_id"):
         f"inno_bundle pubspec scaffold contains forbidden field: {forbidden}",
     )
 for phrase in (
-    "Audited scaffold baseline (2026-08-01) = `inno_bundle 0.11.2` + Inno Setup `7.0.2` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.2` + `actions/download-artifact 8.0.2`",
+    "Audited scaffold baseline (2026-08-01; artifact pins moved 2026-12-22) = `inno_bundle 0.11.2` + Inno Setup `7.0.2` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.2` + `actions/download-artifact 8.0.2`",
     "dart pub add --dev inno_bundle",
     "dart run inno_bundle --no-app",
     "dlls` is deprecated",

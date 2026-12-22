@@ -178,7 +178,7 @@ for eval_id, prompt_fragment in {
 build_reproducibility = (skill / "references/build-reproducibility.md").read_text()
 assert "Toolchain identity = resolved `DEVELOPER_DIR`/`xcode-select` path" in build_reproducibility
 windows_installer = (skill / "references/windows-installer-pipeline.md").read_text()
-assert "Audited scaffold baseline (2026-08-01) = `inno_bundle 0.11.2` + Inno Setup `7.0.2` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.2` + `actions/download-artifact 8.0.2`" in windows_installer
+assert "Audited scaffold baseline (2026-08-01; artifact pins moved 2026-12-22) = `inno_bundle 0.11.2` + Inno Setup `7.0.2` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.2` + `actions/download-artifact 8.0.2`" in windows_installer
 assert "VCToolsRedistDir" in windows_installer
 assert "`msvcp140.dll` + `vcruntime140.dll` + `vcruntime140_1.dll`" in windows_installer
 assert "`inno_bundle` = candidate generator, not distribution proof" in windows_installer
