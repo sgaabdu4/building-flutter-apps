@@ -7,7 +7,7 @@
 3. Entry = secret-free manual Windows diagnostic for one exact SHA; publish only that proven SHA with one release actor.
 4. Copy scaffold = [windows-installer-workflow.yml](../assets/windows-installer-workflow.yml) + [`inno_bundle` pubspec fragment](../assets/inno-bundle-pubspec.yaml) + [Inno settlement sentinel](../assets/inno-uninstall-settlement-sentinel.ps1) + [Defender scanner](../assets/defender-installer-scan.ps1); replace repository-owned commands + audit every action/tool pin before first run.
 5. Provider boundary = artifact store/index/pointer are interfaces; keep provider names, endpoints, project IDs, PII, and credentials outside this skill/package.
-6. Audited scaffold baseline (2026-08-01) = `inno_bundle 0.11.2` + Inno Setup `7.0.2` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.1` + `actions/download-artifact 8.0.1`; re-resolve primary releases before first dispatch and update pins + contracts together when newer.
+6. Audited scaffold baseline (2026-08-01; artifact pins moved 2026-12-22) = `inno_bundle 0.11.2` + Inno Setup `7.0.2` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.2` + `actions/download-artifact 8.0.2`; re-resolve primary releases before first dispatch and update pins + contracts together when newer.
 
 ## Contents
 
@@ -338,8 +338,8 @@
 - [GitHub workflow-dispatch REST `ref`](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
 - [`actions/checkout` `ref` input](https://github.com/actions/checkout/blob/main/action.yml)
 - [`actions/checkout` 7.0.1 release](https://github.com/actions/checkout/releases/tag/v7.0.1)
-- [`actions/upload-artifact` 7.0.1 release](https://github.com/actions/upload-artifact/releases/tag/v7.0.1)
-- [`actions/download-artifact` 8.0.1 release](https://github.com/actions/download-artifact/releases/tag/v8.0.1)
+- [`actions/upload-artifact` 7.0.2 release](https://github.com/actions/upload-artifact/releases/tag/v7.0.2)
+- [`actions/download-artifact` 8.0.2 release](https://github.com/actions/download-artifact/releases/tag/v8.0.2)
 - [GitHub `windows-latest` Server 2025 + Visual Studio 2026 migration](https://github.com/actions/runner-images/issues/14017)
 - [GitHub Actions environment files](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-environment-variable)
 - [GitHub token](https://docs.github.com/en/actions/concepts/security/github_token)

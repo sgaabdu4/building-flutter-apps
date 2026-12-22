@@ -21,7 +21,7 @@ Signals: gen-l10n, ARB, AppLocalizations, plural, select, l10n.yaml
 5. **MUST** use plural/select syntax for counts, gender, roles, or status choices.
 6. **MUST NOT** use `AppLocalizations.of(context)!`. Prefer `nullable-getter: false`; if an existing project uses nullable getters, handle null once in a context extension.
 7. **MUST NOT** store localized copy in domain entities, repositories, datasources, or notifiers. Store semantic state there; render copy in UI.
-8. **Configure gen-l10n paths explicitly.** Put ARB files in `arb-dir` (`lib/l10n` by default). Generated Dart is written to `${arb-dir}/${output-localization-file}` unless `output-dir` is set, then it is written to `${output-dir}/${output-localization-file}`.
+8. **Configure gen-l10n paths explicitly.** Put ARB files in `arb-dir` (`lib/l10n` by default). Generated Dart is written to `${arb-dir}/${output-localization-file}` unless `output-dir` is set, then it is written to `${output-dir}/${output-localization-file}`. **MUST NOT** set `synthetic-package` in `l10n.yaml` or import `package:flutter_gen/...`: Flutter no longer generates that package.
 
 ## Setup
 

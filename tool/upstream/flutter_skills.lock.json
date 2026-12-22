@@ -2,8 +2,8 @@
   "version": 1,
   "source": "https://github.com/flutter/skills.git",
   "branch": "main",
-  "commit": "f813a46b18456a20f37eb5784c091b7d945c3b4b",
-  "checked_at": "2026-10-25T13:55:02Z",
+  "commit": "4525385100af3536abbe04230bcf2fea265ae56d",
+  "checked_at": "2026-12-22T09:10:17Z",
   "skill_count": 25,
   "skills": {
     "dart-add-unit-test": {
@@ -92,19 +92,19 @@
     },
     "flutter-add-integration-test": {
       "path": "skills/flutter-add-integration-test/SKILL.md",
-      "sha256": "8d81b053c5fdf5b61aa7d0165cbc35e7a9a1c5bdcd7a301b8293a108771e6bab",
+      "sha256": "298da9a6747e5201772e86e2178e36aa3347b0f0e394b9b052f2704bcc4bf9ba",
       "last_modified": "Tue, 21 Apr 2026 18:29:20 GMT",
       "model": "models/gemini-3.1-pro-preview"
     },
     "flutter-add-widget-preview": {
       "path": "skills/flutter-add-widget-preview/SKILL.md",
-      "sha256": "da257f97d23bb0ff4d5f1d1a0da48d78db7d056ccd11c0a51d3ff37c80beb54b",
+      "sha256": "d43e8f9b861024af068d0ba57480483a6deb47f5a5ded43c8a0d6d2e28a5ff79",
       "last_modified": "Tue, 21 Apr 2026 20:05:23 GMT",
       "model": "models/gemini-3.1-pro-preview"
     },
     "flutter-add-widget-test": {
       "path": "skills/flutter-add-widget-test/SKILL.md",
-      "sha256": "6c449ebd844e331e661b12630b6ad2a218e84d1bd8ea8377ba9dbd62ffe2798a",
+      "sha256": "ceedf5b9b11dcccc58e6bf7bfd77a0fa8ea292119d5e7df7f988d45934f1e9eb",
       "last_modified": "Tue, 21 Apr 2026 21:15:41 GMT",
       "model": "models/gemini-3.1-pro-preview"
     },
@@ -116,7 +116,7 @@
     },
     "flutter-build-responsive-layout": {
       "path": "skills/flutter-build-responsive-layout/SKILL.md",
-      "sha256": "c7a5d18071c625137cad2def9b13f3579d9bdf0aae29621a1825f12b560394c0",
+      "sha256": "da448a2ef5c580fc3bc97d79ef9692ec48fd759becc8f892dd7b242e7ac9f230",
       "last_modified": "Tue, 21 Apr 2026 20:17:40 GMT",
       "model": "models/gemini-3.1-pro-preview"
     },
@@ -134,19 +134,19 @@
     },
     "flutter-setup-declarative-routing": {
       "path": "skills/flutter-setup-declarative-routing/SKILL.md",
-      "sha256": "3a52fc5663cf37d68b6e096ef3e59f5056a01e9151b64cdf0728672a13398953",
+      "sha256": "4cfa5e9d0677f72dacc4dd3e01c50a27077604283a956f86363c2768e876e426",
       "last_modified": "Tue, 21 Apr 2026 21:08:03 GMT",
       "model": "models/gemini-3.1-pro-preview"
     },
     "flutter-setup-localization": {
       "path": "skills/flutter-setup-localization/SKILL.md",
-      "sha256": "dda4ef8b74976a3e51faa43d7ad00f03eab64d6d5ed0ef89cf4184a04196da17",
-      "last_modified": "Tue, 21 Apr 2026 21:27:35 GMT",
+      "sha256": "40e11fe17ce631b8c97d5314ef0dc722fbdbdf79996d94a3ae0988200d8e7f46",
+      "last_modified": "Fri, 11 Dec 2026 18:18:18 GMT",
       "model": "models/gemini-3.1-pro-preview"
     },
     "flutter-use-http-package": {
       "path": "skills/flutter-use-http-package/SKILL.md",
-      "sha256": "439fec047f07e9ec7cd387bf506801bb11b2b9037e5d2c5c03602360532980c4",
+      "sha256": "f80ab05690ab321d49b9fd1299e2f0dc58947140e0cd3eaec5b0be81ced7d4ca",
       "last_modified": "Tue, 21 Apr 2026 21:36:42 GMT",
       "model": "models/gemini-3.1-pro-preview"
     }
