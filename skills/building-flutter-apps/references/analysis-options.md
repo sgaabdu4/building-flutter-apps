@@ -69,7 +69,7 @@ Plugin block:
 
 ```yaml
 plugins:
-  riverpod_lint: ^3.1.9
+  riverpod_lint: ^3.2.0
   flutter_skill_lints: ^0.16.0
 ```
 

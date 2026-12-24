@@ -12,27 +12,27 @@ The compatibility fixture requires Dart `>=3.13.0 <4.0.0` and Flutter
 `>=3.47.0`. It solves this application and generator family together:
 
 The fixture passes on Flutter 3.47.9 (the newest 3.47 patch) and on Flutter
-3.50.0 and 3.50.2; the floor is 3.47.0. This is a tested floor, not a floating "latest" policy. Projects below it must
+3.50.4; the floor is 3.47.0. This is a tested floor, not a floating "latest" policy. Projects below it must
 upgrade their SDK constraint, CI image, and local toolchain together; do not add
 legacy branches. Re-run the compatibility fixture before raising the floor.
 
 | Package               | Constraint | Purpose                         |
 | --------------------- | ---------: | ------------------------------- |
-| `flutter_riverpod`    |    `3.4.3` | State management                |
-| `riverpod_annotation` |    `4.0.7` | Provider annotations            |
-| `riverpod_generator`  |    `4.0.9` | Provider generation             |
+| `flutter_riverpod`    |    `3.5.0` | State management                |
+| `riverpod_annotation` |    `4.0.8` | Provider annotations            |
+| `riverpod_generator`  |   `4.0.10` | Provider generation             |
 | `freezed_annotation`  |    `3.1.0` | Immutable models                |
-| `freezed`             |    `4.0.2` | Immutable-model generation      |
+| `freezed`             |    `4.0.3` | Immutable-model generation      |
 | `json_annotation`     |  `^4.12.0` | JSON annotations                |
 | `json_serializable`   |   `6.15.2` | JSON generation                 |
-| `go_router`           |  `^18.0.1` | Routing                         |
-| `go_router_builder`   |    `4.5.3` | Typed-route generation          |
-| `hive_ce`             |  `^2.20.0` | Local persistence               |
-| `hive_ce_flutter`     |   `^2.3.4` | Flutter persistence integration |
-| `hive_ce_generator`   |   `1.11.3` | Hive adapter generation         |
-| `build_runner`        |   `2.16.1` | Build orchestration             |
-| `analyzer`            |   `14.4.0` | Analyzer                        |
-| `material_ui`         |  `^1.11.0` | Material widgets                |
+| `go_router`           |  `^18.2.1` | Routing                         |
+| `go_router_builder`   |    `4.5.5` | Typed-route generation          |
+| `hive_ce`             |  `^2.26.2` | Local persistence               |
+| `hive_ce_flutter`     |   `^2.6.2` | Flutter persistence integration |
+| `hive_ce_generator`   |   `1.13.0` | Hive adapter generation         |
+| `build_runner`        |   `2.17.2` | Build orchestration             |
+| `analyzer`            |   `14.8.0` | Analyzer                        |
+| `material_ui`         |  `^1.14.0` | Material widgets                |
 | `intl`                |  `^0.20.3` | Localization formatting         |
 | `flutter_lints`       |    `6.0.0` | Base Flutter lints              |
 
@@ -82,13 +82,13 @@ Flutter/Riverpod packages use both plugins in the root
 
 ```yaml
 plugins:
-  riverpod_lint: ^3.1.9
+  riverpod_lint: ^3.2.0
   flutter_skill_lints: ^0.16.0
 ```
 
 `flutter_skill_lints ^0.16.0` is built against analyzer `^14.4.0`,
 `analyzer_plugin ^0.14.17`, and `analysis_server_plugin ^0.3.23`.
-`riverpod_lint ^3.1.9` shares the analyzer-plugin configuration above.
+`riverpod_lint ^3.2.0` shares the analyzer-plugin configuration above.
 
 Pure-Dart CLI packages keep their native Dart analysis profile and do not add
 these Flutter/Riverpod plugins.
@@ -97,7 +97,7 @@ these Flutter/Riverpod plugins.
 
 `tool/run_compatibility_fixture.py` resolves the application family, generates
 Riverpod, Freezed, Hive, JSON, typed-route, and gen-l10n code, confirms
-analyzer `14.4.0`, then runs `dart analyze --fatal-infos` with both plugins.
+analyzer `14.8.0`, then runs `dart analyze --fatal-infos` with both plugins.
 Its deliberate probe requires a `flutter_skill_lints` `avoid_null_bang` diagnostic and a
 `riverpod_lint` `missing_provider_scope` diagnostic while rejecting
 `server.pluginError`. It removes the probe before the Flutter test and web
