@@ -10,7 +10,7 @@
 
 ## Trigger
 
-Signals: shrinkWrap, FadeTransition, Sliver, RepaintBoundary, Impeller, Isolate.run, AnimationController
+Signals: shrinkWrap, FadeTransition, Sliver, RepaintBoundary, Impeller, Isolate.run, AnimationController, IndexedStack, TickerMode, reduceMotionOf
 
 ## Keys
 
@@ -128,8 +128,8 @@ Does the animation repeat or need manual control?
 
 ```dart
 AnimatedContainer(
-  duration: const Duration(milliseconds: 120),
-  curve: Curves.easeInOut,
+  duration: Durations.short3,
+  curve: Easing.standard,
   padding: EdgeInsets.all(isExpanded ? Spacing.s24 : Spacing.s8),
   decoration: BoxDecoration(
     color: isSelected ? colors.primaryContainer : colors.surface,
@@ -137,6 +137,25 @@ AnimatedContainer(
   ),
   child: child,
 )
+```
+
+### Motion Tokens and Reduced Motion
+
+- Take duration and curve from the Material 3 tokens `Durations.*` and `Easing.*`, or from the app's own motion tokens. Never repeat literals at each call site.
+- Keep the platform page transition. Do not map `TargetPlatform.android` to `ZoomPageTransitionsBuilder`: it turns predictive back off.
+- Custom motion that slides, scales or rotates must stop when the user asks for less motion. The framework does not apply `MediaQuery.reduceMotionOf` (iOS Reduce Motion, Flutter 3.50+) for you. `MediaQuery.disableAnimationsOf` covers Android "Remove animations".
+
+```dart
+final reduceMotion =
+    MediaQuery.reduceMotionOf(context) ||
+    MediaQuery.disableAnimationsOf(context);
+
+return AnimatedSlide(
+  offset: isOpen ? Offset.zero : const Offset(0, 1),
+  duration: reduceMotion ? Duration.zero : Durations.medium2,
+  curve: Easing.standard,
+  child: child,
+);
 ```
 
 ### AnimatedBuilder — Pass Child
@@ -184,7 +203,7 @@ class _MyWidgetState extends State<MyWidget>
   void initState() {
     super.initState();
     _controller = AnimationController(
-      duration: const Duration(milliseconds: 120),
+      duration: Durations.short3,
       vsync: this,
     );
   }
@@ -413,7 +432,14 @@ Profile in **profile mode**, not debug.
 
 ## Impeller
 
-Flutter render engine (default iOS 3.29+, Android API 29+ in 3.27+). Pre-compile shaders at build time, kill shader compile jank. No setup.
+Flutter render engine. Pre-compile shaders at build time, kill shader compile jank. No setup.
+
+| Platform              | Renderer                                                              |
+| --------------------- | --------------------------------------------------------------------- |
+| iOS                   | Impeller only                                                         |
+| Android               | Impeller on API 29+; OpenGL fallback on older devices or without Vulkan |
+| macOS, Linux, Windows | Impeller by default since Flutter 3.47                                |
+| Web                   | Skia                                                                  |
 
 ## Frame Budget
 
@@ -434,7 +460,26 @@ RepaintBoundary(child: ComplexChart(data: chartData))
 
 ## Preserving Tab State
 
-Keep tab content alive on switch:
+| Tab host                      | Form                                                                                                                                                           |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App-level tabs                | `StatefulShellRoute.indexedStack` + `goBranch` ([shell tabs](common-patterns/routing-app-shell.md#statefulshellroute-tabs)); hidden branches stay alive and paused |
+| Tabs inside one screen        | `TabBarView` + `AutomaticKeepAliveClientMixin`, below                                                                                                          |
+| Hand-built `IndexedStack`     | Wrap each child in `TickerMode`, below                                                                                                                         |
+| `body: pages[index]`, `switch` | Never: each switch drops the tab's state and fetches again                                                                                                     |
+
+A plain `IndexedStack` keeps hidden children alive but does not pause them: their animations and provider listeners keep running. Riverpod pauses a consumer's subscriptions under `TickerMode(enabled: false)`:
+
+```dart
+IndexedStack(
+  index: index,
+  children: [
+    for (final (i, tab) in tabs.indexed)
+      TickerMode(enabled: i == index, child: tab),
+  ],
+)
+```
+
+Keep a `TabBarView` tab alive on switch:
 
 ```dart
 class _ProductTabState extends State<ProductTab>

@@ -124,6 +124,15 @@ Future<List<Product>> productsByCategory(Ref ref, String category) async {
   return repo.fetchByCategory(category);
 }
 
+// Users come back to the same key: keep each key for a fixed time, then free it
+@riverpod
+Future<Product> cachedProduct(Ref ref, String id) async {
+  final link = ref.keepAlive();
+  final timer = Timer(const Duration(minutes: 5), link.close);
+  ref.onDispose(timer.cancel);
+  return ref.read(productRepositoryProvider).fetchById(id);
+}
+
 // Class-based with parameters
 @riverpod
 class ProductEditorNotifier extends _$ProductEditorNotifier {

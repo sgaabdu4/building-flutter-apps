@@ -249,6 +249,16 @@ Image.network(
   semanticLabel: l10n.productImageLabel(product.name),
   cacheWidth: 200,  // decode at display size, not full resolution
   cacheHeight: 200,
+  useLogicalCacheSize: true,  // Flutter 3.50+: sizes above are logical pixels
+)
+
+// Source changes in place (avatar, gallery): keep the old image until the new one is ready
+Image.network(
+  selected.imageUrl,
+  semanticLabel: l10n.productImageLabel(selected.name),
+  cacheWidth: 200,
+  useLogicalCacheSize: true,
+  gaplessPlayback: true,
 )
 
 // Use FadeInImage for smooth loading
