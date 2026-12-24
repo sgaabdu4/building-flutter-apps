@@ -314,8 +314,10 @@ Same-flow children = auth/login/signup, onboarding step, destructive confirm, im
 
 ### StatefulShellRoute Tabs
 
-Use `StatefulNavigationShell.goBranch()` for tab changes. Do not push tab root
-routes to switch tabs.
+Tabs belong in `StatefulShellRoute.indexedStack`. It keeps each branch alive and
+wraps a hidden branch in `TickerMode(enabled: false)`, so its animations stop and
+Riverpod pauses its providers. Use `StatefulNavigationShell.goBranch()` for tab
+changes. Do not push tab root routes to switch tabs.
 
 ```dart
 class AppShellScaffold extends StatelessWidget {
@@ -346,7 +348,7 @@ class AppShellScaffold extends StatelessWidget {
 
 - In reusable sheets/overlays, pass callback from shell-owned caller, don't route in child.
 
-**GoRouter 17.x — `ShellRoute` propagates to root observers.** Since 17.0.0
+**`ShellRoute` propagates to root observers.** Since 17.0.0
 `ShellRoute`/`StatefulShellRoute` notify root `NavigatorObserver`s by default.
 Most want this (analytics on shell push). Root `RouteObserver` should fire
 **only** for top-level nav? Pass `notifyRootObserver: false` on `ShellRoute`.
