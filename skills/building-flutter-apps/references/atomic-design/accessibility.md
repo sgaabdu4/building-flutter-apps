@@ -31,7 +31,7 @@ Informative images need localized semantic labels:
 ```dart
 Image.network(
   product.imageUrl,
-  cacheWidth: 200,
+  cacheWidth: 200, // device pixels
   semanticLabel: l10n.productImageLabel(product.name),
 )
 ```
