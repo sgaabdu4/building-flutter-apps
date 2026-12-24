@@ -70,7 +70,7 @@ Plugin block:
 ```yaml
 plugins:
   riverpod_lint: ^3.1.9
-  flutter_skill_lints: ^0.16.0
+  flutter_skill_lints: ^0.17.1
 ```
 
 Match bundled [`references/analysis_options.yaml`](analysis_options.yaml)
