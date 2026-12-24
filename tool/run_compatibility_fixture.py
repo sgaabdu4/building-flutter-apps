@@ -14,11 +14,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOSTED_PLUGIN_BLOCK = (
     'plugins:\n'
-    '  riverpod_lint: ^3.2.0\n'
+    '  riverpod_lint: ^3.1.9\n'
     '  flutter_skill_lints: ^0.16.0\n'
 )
 HOSTED_PLUGINS = {
-    'riverpod_lint': '^3.2.0',
+    'riverpod_lint': '^3.1.9',
     'flutter_skill_lints': '^0.16.0',
 }
 
@@ -355,7 +355,7 @@ def assert_hosted_plugin_configuration_regressions() -> None:
         + HOSTED_PLUGIN_BLOCK.replace('\n', '\n  '),
         'local plugin map': (
             'plugins:\n'
-            '  riverpod_lint: ^3.2.0\n'
+            '  riverpod_lint: ^3.1.9\n'
             '  flutter_skill_lints:\n'
             '    path: ../flutter_skill_lints\n'
         ),

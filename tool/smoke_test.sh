@@ -134,12 +134,12 @@ analysis_options_reference = (skill / "references/analysis-options.md").read_tex
 setup_reference = (skill / "references/setup.md").read_text()
 readme = (root / "README.md").read_text()
 expected_plugins = {
-    "riverpod_lint": "^3.2.0",
+    "riverpod_lint": "^3.1.9",
     "flutter_skill_lints": "^0.16.0",
 }
 assert yaml_plugins(root / "analysis_options.yaml") == expected_plugins
 assert yaml_plugins(skill / "references/analysis_options.yaml") == expected_plugins
-plugin_block = "plugins:\n  riverpod_lint: ^3.2.0\n  flutter_skill_lints: ^0.16.0\n"
+plugin_block = "plugins:\n  riverpod_lint: ^3.1.9\n  flutter_skill_lints: ^0.16.0\n"
 assert plugin_block in analysis_options_reference
 assert "do not add either analyzer plugin to `pubspec.yaml`" in setup_reference.lower()
 assert "do not add either to `pubspec.yaml`" in readme.lower()
@@ -433,7 +433,7 @@ dependencies:
   flutter_riverpod: ^3.5.0" > "$TEST_DIR/pubspec.yaml"
 cat > "$TEST_DIR/analysis_options.yaml" <<'EOF'
 plugins:
-  riverpod_lint: ^3.2.0
+  riverpod_lint: ^3.1.9
   flutter_skill_lints: ^0.16.0
 EOF
 
@@ -781,7 +781,7 @@ assert_config_violation() {
 write_flutter_fixture
 cat > "$CONFIG_DIR/analysis_options.yaml" <<'EOF'
 plugins:
-  riverpod_lint: ^3.2.0
+  riverpod_lint: ^3.1.9
   flutter_skill_lints: ^0.16.0
 EOF
 run_config_preflight
@@ -798,7 +798,7 @@ for config_case in nested empty missing-riverpod; do
       cat > "$CONFIG_DIR/analysis_options.yaml" <<'EOF'
 analyzer:
   plugins:
-    riverpod_lint: ^3.2.0
+    riverpod_lint: ^3.1.9
     flutter_skill_lints: ^0.16.0
 EOF
       assert_config_violation "nested analyzer plugins rejected" "top-level plugins: map"
@@ -806,7 +806,7 @@ EOF
     empty)
       cat > "$CONFIG_DIR/analysis_options.yaml" <<'EOF'
 plugins:
-  riverpod_lint: ^3.2.0
+  riverpod_lint: ^3.1.9
   flutter_skill_lints:
 EOF
       assert_config_violation "empty analyzer plugin rejected" "Invalid analysis_options.yaml plugin configuration: flutter_skill_lints"
@@ -835,7 +835,7 @@ dev_dependencies:
 EOF
 cat > "$CONFIG_DIR/analysis_options.yaml" <<'EOF'
 plugins:
-  riverpod_lint: ^3.2.0
+  riverpod_lint: ^3.1.9
   flutter_skill_lints: ^0.16.0
 EOF
 assert_config_violation "pubspec analyzer plugin rejected" "not pubspec.yaml: flutter_skill_lints"
