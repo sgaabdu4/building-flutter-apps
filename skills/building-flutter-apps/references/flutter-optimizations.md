@@ -53,6 +53,7 @@ CustomScrollView(
         background: Image.network(
           url,
           fit: .cover,
+          cacheWidth: 1080,
           semanticLabel: l10n.productsHeaderImageLabel,
         ),
       ),
