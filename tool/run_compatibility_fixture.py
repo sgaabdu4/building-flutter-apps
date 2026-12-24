@@ -14,11 +14,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOSTED_PLUGIN_BLOCK = (
     'plugins:\n'
-    '  riverpod_lint: ^3.1.9\n'
+    '  riverpod_lint: ^3.2.0\n'
     '  flutter_skill_lints: ^0.16.0\n'
 )
 HOSTED_PLUGINS = {
-    'riverpod_lint': '^3.1.9',
+    'riverpod_lint': '^3.2.0',
     'flutter_skill_lints': '^0.16.0',
 }
 
@@ -36,24 +36,24 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  flutter_riverpod: 3.4.3
+  flutter_riverpod: 3.5.0
   freezed_annotation: 3.1.0
-  go_router: ^18.0.1
-  hive_ce: ^2.20.0
-  hive_ce_flutter: ^2.3.4
+  go_router: ^18.2.1
+  hive_ce: ^2.26.2
+  hive_ce_flutter: ^2.6.2
   intl: ^0.20.3
   json_annotation: ^4.12.0
-  material_ui: ^1.11.0
-  riverpod_annotation: 4.0.7
+  material_ui: ^1.14.0
+  riverpod_annotation: 4.0.8
 dev_dependencies:
-  analyzer: 14.4.0
-  build_runner: 2.16.1
+  analyzer: 14.8.0
+  build_runner: 2.17.2
   flutter_lints: 6.0.0
-  freezed: 4.0.2
-  go_router_builder: 4.5.3
-  hive_ce_generator: 1.11.3
+  freezed: 4.0.3
+  go_router_builder: 4.5.5
+  hive_ce_generator: 1.13.0
   json_serializable: 6.15.2
-  riverpod_generator: 4.0.9
+  riverpod_generator: 4.0.10
   flutter_test:
     sdk: flutter
 flutter:
@@ -355,7 +355,7 @@ def assert_hosted_plugin_configuration_regressions() -> None:
         + HOSTED_PLUGIN_BLOCK.replace('\n', '\n  '),
         'local plugin map': (
             'plugins:\n'
-            '  riverpod_lint: ^3.1.9\n'
+            '  riverpod_lint: ^3.2.0\n'
             '  flutter_skill_lints:\n'
             '    path: ../flutter_skill_lints\n'
         ),
@@ -384,9 +384,9 @@ def assert_valid_fixture(package: Path, local_plugin: Path | None) -> None:
     analyzer_version = re.search(
         r'(?ms)^  analyzer:\n.*?^    version: "([^"]+)"', lock_text
     )
-    if analyzer_version is None or analyzer_version.group(1) != '14.4.0':
+    if analyzer_version is None or analyzer_version.group(1) != '14.8.0':
         actual = analyzer_version.group(1) if analyzer_version else 'missing'
-        raise SystemExit(f'expected analyzer 14.4.0, resolved {actual}')
+        raise SystemExit(f'expected analyzer 14.8.0, resolved {actual}')
     resolved = json.loads((package / '.dart_tool' / 'package_config.json').read_text())
     names = {entry['name'] for entry in resolved['packages']}
     required = {
