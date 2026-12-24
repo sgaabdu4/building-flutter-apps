@@ -124,13 +124,16 @@ Future<List<Product>> productsByCategory(Ref ref, String category) async {
   return repo.fetchByCategory(category);
 }
 
-// Users come back to the same key: keep each key for a fixed time, then free it
+// Users come back to the same key: keep each loaded key for a fixed time, then free it.
+// Take the link after the fetch, so a failure is never cached.
 @riverpod
 Future<Product> cachedProduct(Ref ref, String id) async {
+  final product = await ref.read(productRepositoryProvider).fetchById(id);
+  if (!ref.mounted) return product;
   final link = ref.keepAlive();
   final timer = Timer(const Duration(minutes: 5), link.close);
   ref.onDispose(timer.cancel);
-  return ref.read(productRepositoryProvider).fetchById(id);
+  return product;
 }
 
 // Class-based with parameters

@@ -128,7 +128,7 @@ Does the animation repeat or need manual control?
 
 ```dart
 AnimatedContainer(
-  duration: Durations.short3,
+  duration: Durations.short2,
   curve: Easing.standard,
   padding: EdgeInsets.all(isExpanded ? Spacing.s24 : Spacing.s8),
   decoration: BoxDecoration(
@@ -141,9 +141,9 @@ AnimatedContainer(
 
 ### Motion Tokens and Reduced Motion
 
-- Take duration and curve from the Material 3 tokens `Durations.*` and `Easing.*`, or from the app's own motion tokens. Never repeat literals at each call site.
+- Take duration and curve from the Material 3 tokens `Durations.*` and `Easing.*`, or from the app's own motion tokens. Never repeat literals at each call site. The [120ms limit](performance.md) holds for tokens too: `Durations.short1` (50ms) and `short2` (100ms) fit, longer tokens do not.
 - Keep the platform page transition. Do not map `TargetPlatform.android` to `ZoomPageTransitionsBuilder`: it turns predictive back off.
-- Custom motion that slides, scales or rotates must stop when the user asks for less motion. The framework does not apply `MediaQuery.reduceMotionOf` (iOS Reduce Motion, Flutter 3.50+) for you. `MediaQuery.disableAnimationsOf` covers Android "Remove animations".
+- Custom motion that slides, scales or rotates must stop when the user asks for less motion. The framework does not apply `MediaQuery.reduceMotionOf` (iOS Reduce Motion, Flutter 3.50+; on 3.47 read `disableAnimationsOf` alone) for you. `MediaQuery.disableAnimationsOf` covers Android "Remove animations".
 
 ```dart
 final reduceMotion =
@@ -152,7 +152,7 @@ final reduceMotion =
 
 return AnimatedSlide(
   offset: isOpen ? Offset.zero : const Offset(0, 1),
-  duration: reduceMotion ? Duration.zero : Durations.medium2,
+  duration: reduceMotion ? Duration.zero : Durations.short2,
   curve: Easing.standard,
   child: child,
 );
@@ -203,7 +203,7 @@ class _MyWidgetState extends State<MyWidget>
   void initState() {
     super.initState();
     _controller = AnimationController(
-      duration: Durations.short3,
+      duration: Durations.short2,
       vsync: this,
     );
   }
@@ -465,7 +465,7 @@ RepaintBoundary(child: ComplexChart(data: chartData))
 | App-level tabs                | `StatefulShellRoute.indexedStack` + `goBranch` ([shell tabs](common-patterns/routing-app-shell.md#statefulshellroute-tabs)); hidden branches stay alive and paused |
 | Tabs inside one screen        | `TabBarView` + `AutomaticKeepAliveClientMixin`, below                                                                                                          |
 | Hand-built `IndexedStack`     | Wrap each child in `TickerMode`, below                                                                                                                         |
-| `body: pages[index]`, `switch` | Never: each switch drops the tab's state and fetches again                                                                                                     |
+| `body: pages[index]`, `switch` | Never: each switch drops the tab's state, and auto-dispose providers fetch again                                                                                                   |
 
 A plain `IndexedStack` keeps hidden children alive but does not pause them: their animations and provider listeners keep running. Riverpod pauses a consumer's subscriptions under `TickerMode(enabled: false)`:
 

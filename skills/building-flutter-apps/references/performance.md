@@ -257,7 +257,7 @@ Image.network(
   selected.imageUrl,
   semanticLabel: l10n.productImageLabel(selected.name),
   cacheWidth: 200,
-  useLogicalCacheSize: true,
+  useLogicalCacheSize: true,  // Flutter 3.50+
   gaplessPlayback: true,
 )
 
