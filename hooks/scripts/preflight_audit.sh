@@ -407,7 +407,7 @@ if [[ -d "$FLUTTER_ROOT/lib" ]]; then
     [[ -z "$match" ]] && continue
     COUNT=$((COUNT + 1))
   done < <(ext_grep 'DateTime\.now\(\)\.difference\(' | head -n 5)
-  [[ $COUNT -gt 0 ]] && add_violation "$COUNT inline DateTime.now().difference(...) found outside core/extensions/. Use DateTime extension .timeAgo or add to date_time_extensions.dart (Critical Rule 11)."
+  [[ $COUNT -gt 0 ]] && add_violation "$COUNT inline DateTime.now().difference(...) found outside core/extensions/. Use DateTime extension .timeAgo or add to date_time_extensions.dart."
 
   # Inline currency format: NumberFormat.currency(...).format(
   COUNT=0
@@ -415,7 +415,7 @@ if [[ -d "$FLUTTER_ROOT/lib" ]]; then
     [[ -z "$match" ]] && continue
     COUNT=$((COUNT + 1))
   done < <(ext_grep 'NumberFormat\.currency\(.*\)\.format\(' | head -n 5)
-  [[ $COUNT -gt 0 ]] && add_violation "$COUNT inline NumberFormat.currency(...).format(...) found outside core/extensions/. Use .asCurrency() extension (Critical Rule 11)."
+  [[ $COUNT -gt 0 ]] && add_violation "$COUNT inline NumberFormat.currency(...).format(...) found outside core/extensions/. Use .asCurrency() extension."
 
   # Inline DateFormat(...).format(...) outside extensions
   COUNT=0
@@ -423,7 +423,7 @@ if [[ -d "$FLUTTER_ROOT/lib" ]]; then
     [[ -z "$match" ]] && continue
     COUNT=$((COUNT + 1))
   done < <(ext_grep 'DateFormat\(.*\)\.format\(' | head -n 5)
-  [[ $COUNT -gt 0 ]] && add_violation "$COUNT inline DateFormat(...).format(...) found outside core/extensions/. Use .formatted() / .asDate / .asTime extension (Critical Rule 11)."
+  [[ $COUNT -gt 0 ]] && add_violation "$COUNT inline DateFormat(...).format(...) found outside core/extensions/. Use .formatted() / .asDate / .asTime extension."
 
   # Inline DateTime pattern literal outside extensions
   COUNT=0
@@ -431,7 +431,7 @@ if [[ -d "$FLUTTER_ROOT/lib" ]]; then
     [[ -z "$match" ]] && continue
     COUNT=$((COUNT + 1))
   done < <(ext_grep '\.formatted\([^\n]*pattern:[[:space:]]*['\''"]|DateFormat[[:space:]]*\([[:space:]]*['\''"]' | head -n 5)
-  [[ $COUNT -gt 0 ]] && add_violation "$COUNT inline date format pattern literal(s) found outside core/extensions/. Add a semantic DateTime extension getter or use a named pattern constant (Critical Rule 11)."
+  [[ $COUNT -gt 0 ]] && add_violation "$COUNT inline date format pattern literal(s) found outside core/extensions/. Add a semantic DateTime extension getter or use a named pattern constant."
 fi
 
 # 4. dart analyze must exit 0, infos included

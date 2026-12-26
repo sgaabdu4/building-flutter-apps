@@ -98,7 +98,7 @@ codex = json.loads((root / ".codex-plugin/plugin.json").read_text())
 codex_marketplace = json.loads((root / ".agents/plugins/marketplace.json").read_text())
 eval_cases = json.loads((root / "evals/evals.json").read_text())["evals"]
 skill = root / "skills/building-flutter-apps"
-expected_version = "5.12.3"
+expected_version = "6.0.0"
 
 assert not (root / "hooks/hooks.codex.json").exists()
 assert not (root / "SKILL.md").exists()
@@ -154,8 +154,6 @@ deep_linking = (skill / "references/deep-linking.md").read_text()
 e2e_testing = (skill / "references/dart-mcp-e2e-testing.md").read_text()
 testing = (skill / "references/testing.md").read_text()
 error_reporting = (skill / "references/error-reporting.md").read_text()
-assert "R26" in skill_text and "Pause-sensitive Riverpod state" in skill_text
-assert "R27" in skill_text and "Native/custom links use one URI contract" in skill_text
 assert "Do not rely on `Future.microtask` ordering" in notifier_structure
 assert "Computed provider → computed provider chains" in state_lifecycle
 assert "A platform launch with no asserted Flutter route = failure" in deep_linking
@@ -358,9 +356,6 @@ assert "`SENTRY_AUTH_TOKEN` = build-only secret" in error_reporting
 assert "Runtime issue inventory/root cause/resolve = global `sentry` skill" in error_reporting
 assert "preserve original error + stack in `Crash.error` before mapping" in error_reporting
 skill_text = (skill / "SKILL.md").read_text()
-assert "otherwise add no provider/facade" in skill_text
-assert "otherwise N/A" in skill_text
-assert "Rule 25 = N/A unless Windows packaging/updater delivery is touched" in skill_text
 assert "and one scrubbed error-reporting boundary" not in skill_text
 assert "hooks" not in claude
 assert "skills" not in claude

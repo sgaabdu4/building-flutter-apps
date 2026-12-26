@@ -82,7 +82,7 @@ guidance-only and cannot register runtime hooks.
 
 | Layer | What it does | Source |
 |---|---|---|
-| Skill | Loads the rules, trigger map, and pre-flight checklist into the agent context. | [SKILL.md](skills/building-flutter-apps/SKILL.md) |
+| Skill | Loads the shared rules and the trigger map into the agent context. | [SKILL.md](skills/building-flutter-apps/SKILL.md) |
 | Hooks | Blocks obvious drift after edits and before the agent stops. | [hooks/](hooks/) |
 | Analyzer | Enforces AST-level Flutter/Riverpod rules through `dart analyze`. | [analysis_options.yaml](skills/building-flutter-apps/references/analysis_options.yaml) |
 | Dart Decimate | Gates dead code, cycles, duplication, complexity, dependency hygiene, and changed-code risk. | [dart-decimate.md](skills/building-flutter-apps/references/dart-decimate.md) |

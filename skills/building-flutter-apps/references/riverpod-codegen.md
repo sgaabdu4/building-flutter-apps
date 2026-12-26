@@ -341,7 +341,7 @@ Use `tsx.get` instead of `ref.read` inside mutations — keeps provider alive un
 > `persist(...)` (`package:flutter_riverpod/experimental/persist.dart`) +
 > `riverpod_sqflite` = published, experimental (breaking changes possible
 > without a major version). Default local persistence = Hive CE
-> ([hive-persistence.md](hive-persistence.md)) → R10 keeps storage calls in
+> ([hive-persistence.md](hive-persistence.md)) → storage calls stay in
 > local datasources behind repositories. Add `riverpod_sqflite` only when the
 > feature accepts the experimental API.
 

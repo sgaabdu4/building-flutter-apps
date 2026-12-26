@@ -12,8 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_ROOT = ROOT / "skills" / "building-flutter-apps"
 SKILL = SKILL_ROOT / "SKILL.md"
-MAX_SKILL_LINES = 260
-MAX_SKILL_CHARS = 24_000
+MAX_SKILL_BYTES = 8_000
 LEGACY_REFERENCE_FILES = {
     "references/crashlytics.md",
     "references/crash-reporting.md",
@@ -50,12 +49,10 @@ def markdown_links(text: str) -> list[str]:
 
 def main() -> None:
     text = SKILL.read_text()
-    lines = text.splitlines()
+    size = len(text.encode())
 
-    if len(lines) > MAX_SKILL_LINES:
-        fail(f"SKILL.md has {len(lines)} lines; limit is {MAX_SKILL_LINES}")
-    if len(text) > MAX_SKILL_CHARS:
-        fail(f"SKILL.md has {len(text)} chars; limit is {MAX_SKILL_CHARS}")
+    if size > MAX_SKILL_BYTES:
+        fail(f"SKILL.md has {size} bytes; limit is {MAX_SKILL_BYTES}")
     if "Progressive Disclosure Gate" not in text:
         fail("SKILL.md missing Progressive Disclosure Gate")
     metadata = (SKILL_ROOT / "agents/openai.yaml").read_text(encoding="utf-8")

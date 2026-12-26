@@ -353,9 +353,8 @@ group('Distance', () {
 
 ## Related
 
-- Rule 11: extensions outer only. Domain blocked.
-- Rule 12: this. VO in `/domain/`.
-- Rule 7: multi-unit VO = sealed Freezed. Match via native `switch`.
+- `core/extensions/` = outer layers only, never domain.
+- Multi-unit VO = sealed Freezed. Match via native `switch`.
 - Lint `arch_domain_import`: VOs in `/domain/` import freely.
 
 ## When NOT to VO
