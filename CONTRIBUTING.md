@@ -55,7 +55,7 @@ Verify full solver: `dart pub deps -s compact | rg analyzer`.
 
 ### File Structure
 
-- `skills/building-flutter-apps/SKILL.md` - Main skill file (overview, critical rules, quick reference)
+- `skills/building-flutter-apps/SKILL.md` - Main skill file (shared rules and trigger map, at most 8,000 bytes)
 - `skills/building-flutter-apps/references/` - Detailed topic docs
 - `README.md` - GitHub-facing docs
 

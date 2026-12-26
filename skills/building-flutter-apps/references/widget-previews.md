@@ -24,7 +24,7 @@ Signals: @Preview, AppPreviewShell, widget_previews, provider overrides, preview
 
 ## File Placement
 
-Reusable-widget preview = next to the widget, plain immutable inputs (R8), no overrides. Provider-override preview + its fakes = `presentation/previews/` → repository imports + `ref` reads fail `presentation_widget_infrastructure_dependency` under `presentation/widgets/`:
+Reusable-widget preview = next to the widget, plain immutable inputs, no overrides. Provider-override preview + its fakes = `presentation/previews/` → repository imports + `ref` reads fail `presentation_widget_infrastructure_dependency` under `presentation/widgets/`:
 
 ```text
 features/products/presentation/

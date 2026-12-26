@@ -25,12 +25,12 @@ FLUTTER_ROOT=$(find_flutter_root "$PROJECT_ROOT") || exit 0
 
 cat <<'EOF'
 [building-flutter-apps active]
-Rule owner = the building-flutter-apps SKILL.md; load it before Flutter/Dart edits. Most-missed Critical Rules:
-  R1 package-root `dart analyze` + project-owned Dart Decimate gates; R2 `@riverpod` codegen only;
-  R3 `ref.mounted` / `context.mounted` after awaits; R4 public widget classes, no `_buildXxx()`;
-  R5 no `value!` or sentinel fallbacks; R6 `AppLocalizations` for UI copy.
+Rule owner = the building-flutter-apps SKILL.md; load it before Flutter/Dart edits. Most-missed rules:
+  package-root `dart analyze` + project-owned Dart Decimate gates; `@riverpod` codegen only;
+  `ref.mounted` / `context.mounted` after awaits; public widget classes, no `_buildXxx()`;
+  no `value!` or sentinel fallbacks; `AppLocalizations` for UI copy.
   `Object?`, not `dynamic`, except JSON `Map<String, dynamic>`.
-Its Trigger Map is the progressive-disclosure gate; run its Pre-Flight after each write batch.
+Its Trigger Map says which page to read first.
 EOF
 
 exit 0
