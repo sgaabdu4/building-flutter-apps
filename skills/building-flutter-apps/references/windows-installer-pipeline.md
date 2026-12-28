@@ -7,7 +7,7 @@
 3. Entry = secret-free manual Windows diagnostic for one exact SHA; publish only that proven SHA with one release actor.
 4. Copy scaffold = [windows-installer-workflow.yml](../assets/windows-installer-workflow.yml) + [`inno_bundle` pubspec fragment](../assets/inno-bundle-pubspec.yaml) + [Inno settlement sentinel](../assets/inno-uninstall-settlement-sentinel.ps1) + [Defender scanner](../assets/defender-installer-scan.ps1); replace repository-owned commands + audit every action/tool pin before first run.
 5. Provider boundary = artifact store/index/pointer are interfaces; keep provider names, endpoints, project IDs, PII, and credentials outside this skill/package.
-6. Audited scaffold baseline (2026-08-01; artifact pins moved 2026-12-22) = `inno_bundle 0.11.2` + Inno Setup `7.0.2` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.2` + `actions/download-artifact 8.0.2`; re-resolve primary releases before first dispatch and update pins + contracts together when newer.
+6. Audited scaffold baseline (2026-12-28) = `inno_bundle 0.12.0` + Inno Setup `7.1.1` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.2` + `actions/download-artifact 8.0.2`; re-resolve primary releases before first dispatch and update pins + contracts together when newer.
 
 ## Contents
 
@@ -192,7 +192,7 @@
 - Filename = `<app>-windows-installer-v<version>.exe`.
 - File = exact expected name + accepted size bounds + `MZ` + SHA-256.
 - Product identity = ProductName + FileDescription + stable AppId.
-- Install path = the pinned Inno source tag owns `InstallLocation`; audited 7.0.2 includes `AddBackslash(...)`, so canonicalize trailing separators on expected/actual paths before equality only.
+- Install path = the pinned Inno source tag owns `InstallLocation`; audited 7.1.1 includes `AddBackslash(...)`, so canonicalize trailing separators on expected/actual paths before equality only.
 - Numeric fields = `VersionInfoVersion` + `VersionInfoProductVersion`; compare four integer parts independently.
 - Text field = `VersionInfoProductTextVersion`; trim only observed textual boundary padding before equality.
 - Diagnostic = exact failed field + expected value + safe observed value/length/hash.
@@ -365,8 +365,8 @@
 - [Visual Studio `vswhere`](https://github.com/microsoft/vswhere)
 - [Inno Setup AppId](https://jrsoftware.org/ishelp/topic_setup_appid.htm)
 - [Inno Setup uninstaller exit codes](https://jrsoftware.org/ishelp/topic_uninstexitcodes.htm)
-- [Inno Setup 7.0.2 revision history](https://jrsoftware.org/files/is7-whatsnew.htm)
-- [Inno Setup 7.0.2 `InstallLocation` source](https://github.com/jrsoftware/issrc/blob/is-7_0_2/Projects/Src/Setup.Install.pas#L280)
+- [Inno Setup 7.1.1 revision history](https://jrsoftware.org/files/is7-whatsnew.htm)
+- [Inno Setup 7.1.1 `InstallLocation` source](https://github.com/jrsoftware/issrc/blob/is-7_1_1/Projects/Src/Setup.Install.pas#L280)
 - [Inno Setup event functions](https://jrsoftware.org/ishelp/topic_scriptevents.htm)
 - [Inno Setup exit codes](https://jrsoftware.org/ishelp/topic_setupexitcodes.htm)
 - [Inno Setup command-line parameters](https://jrsoftware.org/ishelp/topic_setupcmdline.htm)

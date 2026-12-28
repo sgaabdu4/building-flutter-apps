@@ -932,7 +932,7 @@
       "expected_output": "See expectations.",
       "files": [],
       "expectations": [
-        "Uses the pinned Inno 7.0.2 source to explain that InstallLocation is written with AddBackslash and canonicalizes trailing separators on expected and actual paths before path equality",
+        "Uses the pinned Inno 7.1.1 source to explain that InstallLocation is written with AddBackslash and canonicalizes trailing separators on expected and actual paths before path equality",
         "Keeps AppId, product name, numeric and textual versions, hash, signature, and every non-path identity assertion strict",
         "Treats uninstaller exit as original-process completion and waits within a named bound for exact AppId registry keys, install files, and owned TEMP-clone process/file settlement",
         "Invokes the exact uninstaller once and never retries its disappearing path",

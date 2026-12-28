@@ -176,7 +176,7 @@ for eval_id, prompt_fragment in {
 build_reproducibility = (skill / "references/build-reproducibility.md").read_text()
 assert "Toolchain identity = resolved `DEVELOPER_DIR`/`xcode-select` path" in build_reproducibility
 windows_installer = (skill / "references/windows-installer-pipeline.md").read_text()
-assert "Audited scaffold baseline (2026-08-01; artifact pins moved 2026-12-22) = `inno_bundle 0.11.2` + Inno Setup `7.0.2` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.2` + `actions/download-artifact 8.0.2`" in windows_installer
+assert "Audited scaffold baseline (2026-12-28) = `inno_bundle 0.12.0` + Inno Setup `7.1.1` + `actions/checkout 7.0.1` + `actions/upload-artifact 7.0.2` + `actions/download-artifact 8.0.2`" in windows_installer
 assert "VCToolsRedistDir" in windows_installer
 assert "`msvcp140.dll` + `vcruntime140.dll` + `vcruntime140_1.dll`" in windows_installer
 assert "`inno_bundle` = candidate generator, not distribution proof" in windows_installer
@@ -208,7 +208,7 @@ assert "old Visual Studio paths/generators are not current-run proof" in windows
 assert "`$matches` in every casing aliases automatic `$Matches`" in windows_installer
 assert "scalar `-match`/`-notmatch` can overwrite or retain `$Matches`" in windows_installer
 assert "Command/pipeline/filter result read with `.Count`/index/exact-one = explicit `@(...)`" in windows_installer
-assert "audited 7.0.2 includes `AddBackslash(...)`" in windows_installer
+assert "audited 7.1.1 includes `AddBackslash(...)`" in windows_installer
 assert "cleanup never masks root cause" in windows_installer
 assert "Cold Flutter build ceiling = `900s`" in windows_installer
 assert "legacy exit `2` is ambiguous" in windows_installer
@@ -337,7 +337,7 @@ assert "WaitForExit([int] $timeoutMilliseconds)" in settlement_sentinel
 assert "runs-on: windows-latest" in settlement_ci
 assert "timeout-minutes: 10" in settlement_ci
 assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1" in settlement_ci
-assert "5ad54ca3def786f8f4212552e54cc6d8d61329e2d24a1cfee0571d42c2684ff1" in settlement_ci
+assert "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0" in settlement_ci
 assert "ParseFile(" in settlement_ci
 assert "inno-uninstall-settlement-sentinel.ps1" in settlement_ci
 for text in (
